@@ -1,5 +1,4 @@
 import os
-import shutil
 from xml.etree import ElementTree as ET
 from qt_material import get_theme
 import logging
@@ -84,37 +83,86 @@ def get_themed_icon_path(original_icon_path, theme_name):
     
     return None
 
-def create_themed_icons(icons_dir):
-    """Tüm temalar için ikon kopyaları oluşturur.
-    
-    Args:
-        icons_dir (str): İkonların bulunduğu dizin
+def _user_icon_cache_dir():
+    """Writable per-user directory for generated icons (bundled apps may be read-only)."""
+    try:
+        from PyQt6.QtCore import QStandardPaths
+        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    except Exception:
+        base = ""
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".mantipdf", "cache")
+    return os.path.join(base, "icons")
+
+
+def _theme_primary_color(theme_name):
+    try:
+        import qt_material
+        theme_file = os.path.join(qt_material.__path__[0], 'themes', f"{theme_name}.xml")
+        if not os.path.exists(theme_file):
+            return None
+        data = get_theme(theme_name)
+        return data.get('primaryColor') if data else None
+    except Exception:
+        return None
+
+
+def _recolor_svg(svg_path, color):
+    tree = ET.parse(svg_path)
+    root = tree.getroot()
+    secondary = root.find(".//*[@id='secondary']")
+    if secondary is not None:
+        secondary.set('style', f"fill: {color};")
+    return ET.tostring(root, encoding='unicode')
+
+
+def create_themed_icons(icons_dir, themes=None):
+    """Creates recoloured icon copies for every theme that is still missing.
+
+    Already generated themes are skipped, so this is cheap after the first run.
+    Icons are written next to the originals when possible, otherwise into a
+    per-user cache directory. Failures never propagate.
     """
-    # Mevcut temaları al
-    import qt_material
-    qt_material_path = qt_material.__path__[0]
-    themes_dir = os.path.join(qt_material_path, 'themes')
-    themes = [theme.replace('.xml', '') for theme in os.listdir(themes_dir) if theme.endswith('.xml')]
-    
-    # Her tema için dizin oluştur ve ikonları kopyala
-    for theme_name in themes:
-        theme_dir = os.path.join(icons_dir, theme_name)
-        
-        # Tema dizini yoksa oluştur
-        if not os.path.exists(theme_dir):
-            os.makedirs(theme_dir)
-        
-        # Orijinal SVG dosyalarını tema dizinine kopyala ve renklerini güncelle
-        for filename in os.listdir(icons_dir):
-            if filename.endswith('.svg') and os.path.isfile(os.path.join(icons_dir, filename)):
-                original_svg_path = os.path.join(icons_dir, filename)
-                themed_svg_path = os.path.join(theme_dir, filename)
-                
-                # SVG'yi tema rengine göre güncelle
-                updated_svg = update_svg_colors(original_svg_path, theme_name)
-                if updated_svg:
-                    with open(themed_svg_path, 'w', encoding='utf-8') as f:
-                        f.write(updated_svg)
+    try:
+        import qt_material
+        themes_dir = os.path.join(qt_material.__path__[0], 'themes')
+        all_themes = [t[:-4] for t in os.listdir(themes_dir) if t.endswith('.xml')]
+    except Exception as e:
+        logger.warning(f"qt_material themes not found: {e}")
+        return
+    if themes:
+        all_themes = [t for t in all_themes if t in themes]
+
+    try:
+        svg_files = [f for f in os.listdir(icons_dir)
+                     if f.endswith('.svg') and os.path.isfile(os.path.join(icons_dir, f))]
+    except OSError as e:
+        logger.warning(f"Icon directory not readable: {e}")
+        return
+
+    for theme_name in all_themes:
+        # Already complete in the bundled dir or in the user cache?
+        for root in (icons_dir, _user_icon_cache_dir()):
+            tdir = os.path.join(root, theme_name)
+            if os.path.isdir(tdir) and all(os.path.exists(os.path.join(tdir, f)) for f in svg_files):
+                break
+        else:
+            color = _theme_primary_color(theme_name)
+            if not color:
+                continue
+            for root in (icons_dir, _user_icon_cache_dir()):
+                tdir = os.path.join(root, theme_name)
+                try:
+                    os.makedirs(tdir, exist_ok=True)
+                    for f in svg_files:
+                        target = os.path.join(tdir, f)
+                        if not os.path.exists(target):
+                            with open(target, 'w', encoding='utf-8') as fh:
+                                fh.write(_recolor_svg(os.path.join(icons_dir, f), color))
+                    break  # success
+                except Exception as e:
+                    logger.debug(f"Cannot write themed icons to {tdir}: {e}")
+
 
 def get_icon_for_theme(icon_name, theme_name, icons_dir):
     """Belirli bir tema için ikon dosyasının tam yolunu döndürür.
@@ -131,12 +179,9 @@ def get_icon_for_theme(icon_name, theme_name, icons_dir):
     if theme_name.endswith('.xml'):
         theme_name = theme_name[:-4]
     
-    # Tema dizinindeki ikon yolu
-    theme_dir = os.path.join(icons_dir, theme_name)
-    themed_icon_path = os.path.join(theme_dir, icon_name)
-    
-    # Tema için ikon varsa onu döndür, yoksa orijinal ikonu döndür
-    if os.path.exists(themed_icon_path):
-        return themed_icon_path
-    else:
-        return os.path.join(icons_dir, icon_name)
+    # Bundled themed icon, then user cache, then the original icon
+    for root in (icons_dir, _user_icon_cache_dir()):
+        themed_icon_path = os.path.join(root, theme_name, icon_name)
+        if os.path.exists(themed_icon_path):
+            return themed_icon_path
+    return os.path.join(icons_dir, icon_name)

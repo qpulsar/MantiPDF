@@ -21,27 +21,36 @@ Kısaca: **MANTI** 🥟
 ## ✨ Özellikler
 
 ### 🛠️ Manipülasyon
-- **PDF Birleştirme:** Birden fazla PDF dosyasını tek bir dosyada birleştirin.
-- **Klasör Birleştirme:** Bir klasördeki tüm PDF'leri hızlıca birleştirin.
-- **PDF Bölme:** Dosyaları sayfa sayfa veya belirli aralıklarla bölün.
-- **Sayfa Yönetimi:** Sayfaları döndürün (Sola, Sağa, 180°), yeni boş sayfa ekleyin veya mevcut sayfaları silin.
-- **Sayfa Sıralama:** Sürükle-bırak yöntemiyle veya araç çubuğu butonlarıyla sayfaların sırasını değiştirin.
+- **PDF Birleştirme:** Bir veya birden fazla PDF'i (çoklu seçim) mevcut belgeye ekleyin. Bozuk/parolalı dosyalar atlanır ve raporlanır.
+- **Klasör Birleştirme:** Bir klasördeki (isteğe bağlı alt klasörler dahil) tüm PDF'leri istediğiniz sırada birleştirin.
+- **Sürükle-Bırak:** PDF'leri pencereye bırakarak açın veya açık belgeye ekleyin.
+- **PDF Bölme:** Dosyaları sayfa sayfa veya belirli aralıklarla (`1-3,5,7-10`) bölün.
+- **Sayfa Yönetimi:** Sayfaları döndürün (Sola, Sağa, 180°), boş sayfa ekleyin (komşu sayfa boyutunda) veya onaylı olarak silin.
+- **Sayfa Sıralama:** Küçük resimleri sürükleyerek veya Yukarı/Aşağı/En Üst/En Alt butonlarıyla sıralayın.
+- **Parolalı PDF:** Şifreli belgeler açılırken parola sorulur.
 
 ### 🖋️ Not Alma & Çizim
-- **Metin Ekleme:** PDF üzerine özelleştirilebilir metinler ekleyin (Font, renk, boyut seçimi).
-- **Şekil Çizme:** Çizgi, Daire, Kare gibi şekiller ekleyin.
-- **Vurgulama:** Önemli metinlerin üzerini fosforlu kalemle çizin.
-- **Serbest Çizim:** Kalem aracıyla PDF üzerine serbest çizimler yapın.
-- **Damga (Stamp):** Önceden tanımlı "ONAYLANDI", "GİZLİ", "TASLAK" gibi damgaları tek tıkla ekleyin.
+- **Yapışkan Not** ve **Metin Kutusu** (font, renk, boyut seçimi).
+- **Şekiller:** Çizgi (ok uçlu), Daire/Elips.
+- **Vurgulama** ve **Damga** ("ONAYLANDI").
+- **Seçim Aracı:** Nesneleri taşıyın, köşelerinden boyutlandırın, sağ tık menüsüyle düzenleyin, `Delete`/`⌫` ile silin.
+
+### 🤖 Yapay Zekâ (isteğe bağlı)
+- OpenAI, Anthropic, Google Gemini, Kimi ve **gömülü yerel model** (llama.cpp) desteği; sağlayıcılar arası otomatik yedekleme.
+- Belge özetleme, PDF ile sohbet (RAG), seçili metni açıklama/çevirme/yeniden yazma.
+- Sözleşme analizi, fatura veri çıkarımı, form doldurma önerileri, zaman çizelgesi, belge karşılaştırma, okunabilirlik analizi.
+- Tüm AI istekleri **arka planda** çalışır; arayüz donmaz. API anahtarları işletim sisteminin anahtar zincirinde (Keychain / Credential Manager / Secret Service) saklanır.
 
 ### 🎨 Tasarım & Arayüz
-- **Modern Arayüz:** Göz yormayan, şık **Dark Theme** (Koyu Tema) desteği.
-- **Dinamik Temalar:** Farklı renk seçenekleriyle arayüzü kişiselleştirin.
-- **Gelişmiş Görüntüleme:** Yakınlaştırma, uzaklaştırma, genişliğe sığdırma ve tam sayfa görüntüleme modları.
+- 27 adet **qt-material** teması (koyu/açık), temaya göre renklenen ikonlar.
+- Retina/HiDPI ekranlarda keskin sayfa görüntüleme.
+- Yakınlaştırma, sayfaya/genişliğe sığdırma; sayfa sonunda kaydırarak sonraki sayfaya geçiş.
 
-### 🔎 İnceleme
-- **Detaylı Gezinti:** Küçük resim (thumbnail) görünümü ile sayfalar arasında hızlıca geçiş yapın.
-- **Özellik Düzenleme:** Seçili nesnelerin özelliklerini (renk, kalınlık, dolgu, font vb.) dinamik özellik çubuğundan anında değiştirin.
+### 🧱 Kararlılık
+- Kaydetme **atomik**tir: belge önce geçici dosyaya yazılır, sonra yerine taşınır. Hata olsa bile orijinal dosya bozulmaz.
+- Kaydedilmemiş değişiklikler için çıkışta/yeni belge açarken uyarı.
+- Beklenmeyen hatalar uygulamayı kapatmaz; kullanıcıya bildirilir ve log dosyasına yazılır.
+- Başarısız açma işlemi açık belgeyi kapatmaz.
 
 ---
 
@@ -98,15 +107,83 @@ chmod +x MantıPDF-Linux.AppImage
 
 ---
 
+   *(İsteğe bağlı)* Gömülü yerel AI modeli için (C/C++ derleyici gerektirir):
+   ```bash
+   pip install -r requirements-local-ai.txt
+   ```
+
+---
+
 ## ▶️ Kullanım
 
-Uygulamayı başlatmak için ana dosya olan `main.py` dosyasını çalıştırın:
-
 ```bash
-python main.py
+python main.py                  # boş açılır
+python main.py belge.pdf        # belgeyi açar
+python main.py a.pdf b.pdf      # a.pdf'i açar, b.pdf'i sonuna ekler
 ```
 
-Uygulama açılışında sizi şık bir karşılama ekranı (Splash Screen) karşılayacaktır.
+### ⌨️ Kısayollar
+macOS'ta `Ctrl` yerine `⌘` kullanılır.
+
+| İşlem | Kısayol |
+|---|---|
+| Aç / Kaydet / Farklı Kaydet | `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Belgeyi Kapat / Çıkış | `Ctrl+W` / `Ctrl+Q` |
+| Yazdır | `Ctrl+P` |
+| Yakınlaştır / Uzaklaştır | `Ctrl++` / `Ctrl+-` |
+| Sayfa gezinme | `Home` `PgUp` `PgDown` `End` |
+| Döndür (sol/sağ) | `Ctrl+Shift+L` / `Ctrl+Shift+R` |
+| Boş sayfa ekle / Sayfa sil | `Ctrl+Shift+N` / `Ctrl+Shift+D` |
+| Küçük resim paneli | `Ctrl+T` |
+| Seçim aracı | `V` |
+
+### 🪵 Log ve Hata Kayıtları
+Sorun bildirirken aşağıdaki klasördeki `mantipdf.log` ve `crash.log` dosyalarını ekleyin:
+
+| Sistem | Konum |
+|---|---|
+| macOS | `~/Library/Application Support/MantiPDF/MantiPDF/logs/` |
+| Windows | `%LOCALAPPDATA%\MantiPDF\MantiPDF\logs\` |
+| Linux | `~/.local/share/MantiPDF/MantiPDF/logs/` |
+
+---
+
+## 🧪 Testler
+
+Testler arayüzü ekransız (`offscreen`) çalıştırır; CI'da her üç platformda da derlemeden önce koşar.
+
+```bash
+pip install -r requirements-dev.txt
+QT_QPA_PLATFORM=offscreen python -m pytest -q tests
+```
+
+- `tests/test_pdf_handler.py` – açma/kaydetme/birleştirme/bölme/sayfa taşıma, parolalı ve bozuk dosyalar, render bellek güvenliği.
+- `tests/test_gui_smoke.py` – geçmişte çökmeye yol açan senaryolar (seçili nesne varken sayfa silme/kaydetme, birleştirme sonrası sıralama, klasör diyaloğu sıralama vb.).
+
+---
+
+## 🗂️ Proje Yapısı
+
+```
+main.py                    Giriş noktası: loglama, global hata yakalayıcı, tema, splash
+core/
+  pdf_handler.py           PDF işlemleri (PyMuPDF) – tek iş parçacığında kullanılmalı
+  pdf_annotations.py       Not/şekil/vurgu ekleme
+  worker.py                Engelleyici işleri (AI/ağ) arka planda çalıştırma
+  ai_handler.py            AI sağlayıcıları, yedekleme, asenkron istekler
+  pdf_indexer.py           RAG dizinleme (FAISS, tembel import)
+  local_ai_manager.py      Yerel GGUF model indirme/yönetimi
+  security_manager.py      API anahtarları (keyring)
+  professional_handler.py, form_handler.py, structuring_handler.py
+gui/
+  main_window.py           Ana pencere, menüler, belge yaşam döngüsü
+  pdf_viewer.py            Sayfa görüntüleme ve not etkileşimi
+  thumbnail_view.py        Küçük resimler ve sürükle-bırak sıralama
+  ...                      Diyaloglar, araç çubukları, ikonlar
+tests/                     pytest testleri
+```
+
+> **Geliştirici notu:** PyMuPDF iş parçacığı güvenli değildir. Belgeden metin/görsel her zaman ana (GUI) iş parçacığında alınmalı, yalnızca saf veri arka plana gönderilmelidir. Yapısal değişikliklerden (silme, taşıma, birleştirme, kaydetme) sonra `MainWindow.refresh_document_views()` çağrılarak eski `Page`/`Annot` referansları bırakılmalıdır.
 
 ---
 
@@ -114,10 +191,13 @@ Uygulama açılışında sizi şık bir karşılama ekranı (Splash Screen) kar�
 
 Bu proje aşağıdaki teknolojiler kullanılarak geliştirilmiştir:
 
-- **Python 3.10+**
+- **Python 3.10+** (macOS, Windows, Linux)
 - **PyQt6:** Güçlü ve modern GUI çerçevesi.
 - **PyMuPDF (fitz):** PDF işleme ve render motoru.
 - **qt-material:** Materyal tasarım temaları için.
+- **keyring:** API anahtarlarının güvenli saklanması.
+- **LangChain + FAISS, OpenAI / Anthropic / Gemini SDK'ları, llama-cpp-python:** AI özellikleri (isteğe bağlı).
+- **PyInstaller + GitHub Actions:** Üç platform için otomatik paketleme (`.dmg`, `.exe` kurulum, `.AppImage`).
 
 ---
 

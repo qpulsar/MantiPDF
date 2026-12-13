@@ -7,6 +7,16 @@ import logging
 
 logger = logging.getLogger("pdf_viewer")
 
+# PDF annotation type codes (fitz.PDF_ANNOT_*)
+ANNOT_FREETEXT = 2
+ANNOT_LINE = 3
+ANNOT_SQUARE = 4
+ANNOT_CIRCLE = 5
+ANNOT_POLYGON = 6
+ANNOT_POLYLINE = 7
+# Annotations defined by vertices instead of a rectangle (cannot be resized via set_rect)
+VERTEX_ANNOTS = (ANNOT_LINE, ANNOT_POLYGON, ANNOT_POLYLINE)
+
 from core.pdf_handler import PDFHandler # Import PDFHandler for type hinting
 from gui.note_item import NoteItem # Import the NoteItem class
 
@@ -108,11 +118,106 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.installEventFilter(self)
 
+    # --- State helpers ---
+    def _reset_interaction_state(self):
+        """Drops every reference to PyMuPDF objects of the previous page.
+
+        Page/Annot objects become invalid after pages are deleted/moved or the
+        document is re-opened (e.g. after saving). Keeping them around and
+        touching them later was the main cause of crashes.
+        """
+        had_selection = self.selected_annot is not None
+        self.selected_annot = None
+        self.is_drawing = False
+        self.is_dragging_annot = False
+        self.is_resizing = False
+        self.active_resize_handle = -1
+        self.resize_start_rect = None
+        self.drag_start_pdf_pos = None
+        self.drag_displacement_pdf = (0, 0)
+        self.original_annot_rect = None
+        self.original_vertices = None
+        self.start_pos = None
+        self.current_pos = None
+        self.is_selecting_text = False
+        self.selection_start = None
+        self.selection_end = None
+        self.selected_text = ""
+        self.handle_rects = []
+        if had_selection:
+            self.annotation_deselected.emit()
+
+    @staticmethod
+    def _annot_alive(annot) -> bool:
+        """True if the fitz.Annot is still bound to a live page."""
+        if annot is None:
+            return False
+        try:
+            _ = annot.rect
+            _ = annot.type
+            return True
+        except Exception:
+            return False
+
+    def _status(self, msg: str):
+        try:
+            self.parent_window.status_bar.showMessage(msg)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _logical_size(pix):
+        """Size of a pixmap in device independent pixels (HiDPI aware)."""
+        if pix is None or pix.isNull():
+            return 0.0, 0.0
+        size = pix.deviceIndependentSize()
+        return size.width(), size.height()
+
+    def _render_current_page(self):
+        """Renders the current page at screen resolution (crisp on Retina/HiDPI)."""
+        try:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+        except Exception:
+            dpr = 1.0
+        return self.pdf_handler.get_page_pixmap(self.current_page_index, scale=self.current_scale, dpr=dpr)
+
+    def _pixmap_offset(self):
+        """Offset of the centred page pixmap inside image_label."""
+        pw, ph = self._logical_size(self.current_pixmap)
+        return (self.image_label.width() - pw) / 2, (self.image_label.height() - ph) / 2
+
+    def _rotation_matrices(self):
+        """(rotation_matrix, derotation_matrix) of the current page or (None, None)."""
+        page = self.current_fitz_page
+        try:
+            if page is not None and page.rotation:
+                return page.rotation_matrix, page.derotation_matrix
+        except Exception:
+            pass
+        return None, None
+
+    def _screen_to_pdf(self, x, y) -> fitz.Point:
+        """Screen (image_label) coordinates -> unrotated PDF page coordinates."""
+        ox, oy = self._pixmap_offset()
+        scale = self.current_scale or 1.0
+        p = fitz.Point((x - ox) / scale, (y - oy) / scale)
+        _, derot = self._rotation_matrices()
+        return p * derot if derot is not None else p
+
+    def _pdf_rect_to_screen(self, r) -> QRectF:
+        """Unrotated PDF rectangle -> screen rectangle (image_label coordinates)."""
+        rect = fitz.Rect(r)
+        rot, _ = self._rotation_matrices()
+        if rot is not None:
+            rect = rect * rot
+        ox, oy = self._pixmap_offset()
+        s = self.current_scale
+        return QRectF(rect.x0 * s + ox, rect.y0 * s + oy, rect.width * s, rect.height * s)
+
     def display_page(self, pdf_handler: PDFHandler, page_index: int):
         """Display the given PDF page using the handler."""
-        # Clear existing temporary markers when changing pages
-        self.clear_markers()
-        
+        self._reset_interaction_state()
+
         self.pdf_handler = pdf_handler
         self.current_page_index = page_index
         if self.pdf_handler.doc and 0 <= page_index < self.pdf_handler.doc.page_count:
@@ -122,7 +227,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
         self.overscroll_delta = 0
         self.image_label.move(0, 0)
 
-        pixmap = self.pdf_handler.get_page_pixmap(self.current_page_index, scale=self.current_scale)
+        pixmap = self._render_current_page()
 
         if pixmap:
             self.current_pixmap = pixmap
@@ -132,14 +237,14 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
             self.image_label.setText(f"Error loading page {page_index + 1}.")
 
     def clear_display(self):
-        """Clears the currently displayed page."""
+        """Clears the currently displayed page (zoom level is kept)."""
+        self._reset_interaction_state()
         self.image_label.clear()
-        self.image_label.setText("No PDF loaded or page selected.")
+        self.image_label.setText("PDF açmak için Dosya > Aç menüsünü kullanın\nveya bir PDF dosyasını buraya sürükleyin.")
         self.current_pixmap = None
         self.pdf_handler = None
         self.current_page_index = -1
         self.current_fitz_page = None
-        self.current_scale = 1.0
 
     def update_display(self):
         """Re-renders the current page and updates the image label."""
@@ -149,8 +254,9 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
             try:
                 if self.selected_annot:
                     old_xref = self.selected_annot.xref
-            except:
-                pass
+            except Exception:
+                old_xref = None
+            self.selected_annot = None
 
             if self.pdf_handler.doc and 0 <= self.current_page_index < self.pdf_handler.doc.page_count:
                 self.current_fitz_page = self.pdf_handler.doc[self.current_page_index]
@@ -167,7 +273,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                 except Exception as e:
                     logger.error(f"Error re-binding annotation: {e}")
 
-            pixmap = self.pdf_handler.get_page_pixmap(self.current_page_index, scale=self.current_scale)
+            pixmap = self._render_current_page()
             if pixmap:
                 self.current_pixmap = pixmap
                 self.image_label.setPixmap(self.current_pixmap)
@@ -391,19 +497,24 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
     
     def delete_annotation(self, annot):
         """Deletes the given annotation."""
+        if not self._annot_alive(annot) or self.current_fitz_page is None:
+            self.selected_annot = None
+            return
         try:
             self.current_fitz_page.delete_annot(annot)
             self.pdf_handler.modified = True
             self.selected_annot = None
             self.annotation_deselected.emit()
             self.update_display()
-            self.parent_window.status_bar.showMessage("Nesne silindi.")
+            self._status("Nesne silindi.")
         except Exception as e:
             logger.error(f"Error deleting annotation: {e}")
     
     def edit_freetext(self, annot):
         """Opens a dialog to edit FreeText content."""
         from PyQt6.QtWidgets import QInputDialog
+        if not self._annot_alive(annot):
+            return
         current_text = annot.info.get("content", "")
         new_text, ok = QInputDialog.getText(self, "Metni Düzenle", "Yeni metin:", text=current_text)
         if ok and new_text:
@@ -497,6 +608,21 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
 
     # --- Event Handling ---
     def eventFilter(self, obj, event):
+        """Exception-safe wrapper: an unhandled Python exception inside a Qt
+        virtual method aborts the whole application under PyQt6."""
+        try:
+            return self._event_filter_impl(obj, event)
+        except Exception as e:
+            logger.exception(f"Error while handling viewer event: {e}")
+            # Recover to a clean state instead of crashing
+            try:
+                self._reset_interaction_state()
+                self.image_label.update()
+            except Exception:
+                pass
+            return False
+
+    def _event_filter_impl(self, obj, event):
         """Filter events for the image label to handle annotations."""
         if obj is self.image_label:
             if event.type() == event.Type.MouseButtonPress:
@@ -504,14 +630,13 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     if self.annotation_mode == "select":
                         # Selection logic
                         screen_pos = event.pos()
-                        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                        fitz_point = fitz.Point((screen_pos.x() - offset_x) / self.current_scale, 
-                                               (screen_pos.y() - offset_y) / self.current_scale)
+                        fitz_point = self._screen_to_pdf(screen_pos.x(), screen_pos.y())
                         
                         # Check if clicking on a resize handle first
                         # Skip resize for line-like annotations (they use vertices, not rect)
-                        is_line_like = self.selected_annot and self.selected_annot.type[0] in [3, 4, 7, 8]
+                        if self.selected_annot is not None and not self._annot_alive(self.selected_annot):
+                            self.selected_annot = None
+                        is_line_like = self.selected_annot is not None and self.selected_annot.type[0] in VERTEX_ANNOTS
                         if self.selected_annot and not is_line_like and hasattr(self, 'handle_rects') and self.handle_rects:
                             for i, hr in enumerate(self.handle_rects):
                                 if hr.contains(QPointF(screen_pos)):
@@ -559,27 +684,26 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                             self.drag_start_pdf_pos = fitz_point
                             self.drag_displacement_pdf = (0, 0)
                             self.original_annot_rect = fitz.Rect(self.selected_annot.rect)
-                            if self.selected_annot.type[0] in [3, 4, 7, 8]: # Line, PolyLine, PolyLine(7), Polygon
-                                self.original_vertices = list(self.selected_annot.vertices)
-                            else:
-                                self.original_vertices = None
+                            verts = None
+                            if self.selected_annot.type[0] in VERTEX_ANNOTS:
+                                verts = self.selected_annot.vertices
+                            self.original_vertices = list(verts) if verts else None
 
                             try:
                                 annot_type = self.selected_annot.type[1]
                                 self.parent_window.status_bar.showMessage(f"Seçildi: {annot_type} (Taşımak için sürükleyin, köşelerden boyutlandırın)")
                             except Exception:
                                 self.parent_window.status_bar.showMessage("Nesne seçildi.")
-                        
-                        self.image_label.update()
-                        return True
-                    
+
+                            self.image_label.update()
+                            return True
+                        # Nothing hit -> fall through to text selection below
+
                     # If nothing is hit, start text selection
                     if self.annotation_mode == "select":
                         self.is_selecting_text = True
-                        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                        self.selection_start = QPointF((event.pos().x() - offset_x) / self.current_scale, 
-                                                      (event.pos().y() - offset_y) / self.current_scale)
+                        _p = self._screen_to_pdf(event.pos().x(), event.pos().y())
+                        self.selection_start = QPointF(_p.x, _p.y)
                         self.selection_end = self.selection_start
                         self.selected_text = ""
                         self.image_label.update()
@@ -595,10 +719,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     # Context menu for annotations
                     if self.annotation_mode == "select":
                         screen_pos = event.pos()
-                        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                        fitz_point = fitz.Point((screen_pos.x() - offset_x) / self.current_scale, 
-                                               (screen_pos.y() - offset_y) / self.current_scale)
+                        fitz_point = self._screen_to_pdf(screen_pos.x(), screen_pos.y())
                         
                         # Find annotation at click position
                         clicked_annot = None
@@ -625,10 +746,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
             elif event.type() == event.Type.MouseMove:
                 # Handle resize first
                 if self.is_resizing and self.selected_annot and self.resize_start_rect:
-                    offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                    offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                    current_pdf_point = fitz.Point((event.pos().x() - offset_x) / self.current_scale, 
-                                                  (event.pos().y() - offset_y) / self.current_scale)
+                    current_pdf_point = self._screen_to_pdf(event.pos().x(), event.pos().y())
                     
                     # Calculate new rect based on which handle is being dragged
                     r = self.resize_start_rect
@@ -671,7 +789,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     
                     try:
                         # Skip set_rect for line-like annotations
-                        is_line_like = self.selected_annot.type[0] in [3, 4, 7, 8]
+                        is_line_like = self.selected_annot.type[0] in VERTEX_ANNOTS
                         if not is_line_like:
                             self.selected_annot.set_rect(new_rect)
                             self.selected_annot.update()
@@ -683,10 +801,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     return True
                 
                 if self.is_dragging_annot and self.selected_annot:
-                    offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                    offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                    current_pdf_point = fitz.Point((event.pos().x() - offset_x) / self.current_scale, 
-                                                  (event.pos().y() - offset_y) / self.current_scale)
+                    current_pdf_point = self._screen_to_pdf(event.pos().x(), event.pos().y())
                     
                     # Calculate displacement in PDF units
                     dx = current_pdf_point.x - self.drag_start_pdf_pos.x
@@ -702,7 +817,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                                             self.original_annot_rect.x1 + dx, self.original_annot_rect.y1 + dy)
                         
                         # Handle line-like annotations separately - they don't support set_rect
-                        is_line_like = self.selected_annot.type[0] in [3, 4, 7, 8] # Line, PolyLine, Polygon
+                        is_line_like = self.selected_annot.type[0] in VERTEX_ANNOTS
                         
                         # Don't call set_rect during drag - just update visual
                         # The actual move happens on MouseRelease
@@ -715,10 +830,8 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     return True
 
                 if self.is_selecting_text:
-                    offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-                    offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
-                    self.selection_end = QPointF((event.pos().x() - offset_x) / self.current_scale, 
-                                                (event.pos().y() - offset_y) / self.current_scale)
+                    _p = self._screen_to_pdf(event.pos().x(), event.pos().y())
+                    self.selection_end = QPointF(_p.x, _p.y)
                     self.image_label.update()
                     return True
 
@@ -736,7 +849,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                     self.active_resize_handle = -1
                     
                     # For FreeText, trigger text reflow by re-creating the annotation
-                    if self.selected_annot and self.selected_annot.type[0] == 2:  # FreeText
+                    if self._annot_alive(self.selected_annot) and self.selected_annot.type[0] == ANNOT_FREETEXT:
                         try:
                             self.reflow_freetext_annotation(self.selected_annot)
                         except Exception as e:
@@ -749,9 +862,12 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                 if self.is_dragging_annot:
                     self.is_dragging_annot = False
                     dx, dy = self.drag_displacement_pdf
-                    if abs(dx) > 0.1 or abs(dy) > 0.1:
+                    if not self._annot_alive(self.selected_annot):
+                        self.selected_annot = None
+                    if self.selected_annot is not None and (abs(dx) > 0.1 or abs(dy) > 0.1):
                         # Perform final move for line-like if needed
-                        if self.selected_annot.type[0] in [3, 4, 7]: # Line, PolyLine
+                        annot_kind = self.selected_annot.type[0]
+                        if annot_kind in VERTEX_ANNOTS:
                             try:
                                 # Re-create the line at the new position
                                 if self.original_vertices:
@@ -770,8 +886,11 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                                     # Remove old
                                     self.current_fitz_page.delete_annot(self.selected_annot)
                                     
-                                    # Add new (as polyline)
-                                    new_annot = self.current_fitz_page.add_polyline_annot(new_vertices)
+                                    # Add new (polygon stays polygon, lines become polylines)
+                                    if annot_kind == ANNOT_POLYGON:
+                                        new_annot = self.current_fitz_page.add_polygon_annot(new_vertices)
+                                    else:
+                                        new_annot = self.current_fitz_page.add_polyline_annot(new_vertices)
                                     new_annot.set_colors(stroke=colors.get("stroke"), fill=colors.get("fill"))
                                     new_annot.set_border(width=width)
                                     new_annot.set_info(info)
@@ -814,7 +933,7 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
                         fitz_rect = fitz.Rect(rect.left(), rect.top(), rect.right(), rect.bottom())
                         if self.current_fitz_page:
                             self.selected_text = self.current_fitz_page.get_text("text", clip=fitz_rect)
-                            if self.selected_text:
+                            if self.selected_text and self.selected_text.strip():
                                 self.show_ai_selection_menu(event.globalPosition().toPoint())
                     return True
                 
@@ -826,31 +945,34 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
 
             elif event.type() == event.Type.Paint:
                 # We handle the entire painting of image_label to control Z-order
-                painter = QPainter(obj)
-                
-                # 1. Draw the actual page content (pixmap)
                 pix = obj.pixmap()
-                if pix:
+                if pix is None or pix.isNull():
+                    return False  # let QLabel paint its text (e.g. "no PDF loaded")
+                painter = QPainter(obj)
+                try:
+                    # 1. Draw the actual page content (pixmap)
                     # Calculate centering offset to match QLabel's alignment and hit-testing logic
-                    offset_x = (obj.width() - pix.width()) / 2
-                    offset_y = (obj.height() - pix.height()) / 2
+                    pw, ph = self._logical_size(pix)
+                    offset_x = (obj.width() - pw) / 2
+                    offset_y = (obj.height() - ph) / 2
                     painter.drawPixmap(int(offset_x), int(offset_y), pix)
-                
-                # 2. Draw overlays on top
-                if self.is_drawing:
-                    self.draw_rubber_band(painter)
-                
-                if self.selected_annot and self.annotation_mode == "select":
-                    self.draw_selection_frame(painter)
-                
-                if (self.is_selecting_text or self.selected_text) and self.selection_start and self.selection_end:
-                    self.draw_text_selection(painter)
-                
-                painter.end()
+
+                    # 2. Draw overlays on top
+                    if self.is_drawing:
+                        self.draw_rubber_band(painter)
+
+                    if self.selected_annot and self.annotation_mode == "select":
+                        self.draw_selection_frame(painter)
+
+                    if (self.is_selecting_text or self.selected_text) and self.selection_start and self.selection_end:
+                        self.draw_text_selection(painter)
+                finally:
+                    painter.end()
                 return True # Tell Qt we've handled the painting
 
         if event.type() == event.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Delete and self.selected_annot:
+            # macOS keyboards send Backspace for the "delete" key
+            if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selected_annot:
                 try:
                     if self.current_fitz_page:
                         self.current_fitz_page.delete_annot(self.selected_annot)
@@ -872,11 +994,9 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
             return
             
         # Convert screen coordinates to PDF units
-        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
         
-        pdf_point = QPoint(int((pos.x() - offset_x) / self.current_scale), 
-                          int((pos.y() - offset_y) / self.current_scale))
+        _p = self._screen_to_pdf(pos.x(), pos.y())
+        pdf_point = QPoint(int(_p.x), int(_p.y))
                           
         content = self.pdf_handler.get_annotation_content_at_point(self.current_page_index, pdf_point)
         
@@ -907,16 +1027,11 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         
         # Calculate screen coordinates for the annotation rect
-        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
 
         # r is already validated and set above in the try block
         dx, dy = self.drag_displacement_pdf
         
-        rect = QRectF((r.x0 + dx) * self.current_scale + offset_x, 
-                      (r.y0 + dy) * self.current_scale + offset_y,
-                      (r.x1 - r.x0) * self.current_scale, 
-                      (r.y1 - r.y0) * self.current_scale)
+        rect = self._pdf_rect_to_screen(fitz.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
 
         # Draw main bounding box
         pen = QPen(self.selection_color, 1, Qt.PenStyle.SolidLine)
@@ -987,18 +1102,16 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
 
     def finish_annotation(self, end_pos):
         """Finalize the annotation and add it to the PDF."""
-        if not self.pdf_handler or self.current_page_index < 0:
+        if not self.pdf_handler or not self.pdf_handler.doc or self.current_page_index < 0 or self.start_pos is None:
             return
 
         # Calculate offset due to centering in image_label
-        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
 
         # Convert screen coordinates back to PDF units (adjusted for offset and scale)
-        s_pos = QPoint(int((self.start_pos.x() - offset_x) / self.current_scale), 
-                      int((self.start_pos.y() - offset_y) / self.current_scale))
-        e_pos = QPoint(int((end_pos.x() - offset_x) / self.current_scale), 
-                      int((end_pos.y() - offset_y) / self.current_scale))
+        _s = self._screen_to_pdf(self.start_pos.x(), self.start_pos.y())
+        _e = self._screen_to_pdf(end_pos.x(), end_pos.y())
+        s_pos = QPoint(int(_s.x), int(_s.y))
+        e_pos = QPoint(int(_e.x), int(_e.y))
         rect = QRectF(QPointF(s_pos), QPointF(e_pos)).normalized()
 
         # Handle zero-sized or very small rectangles (e.g., single clicks)
@@ -1049,14 +1162,9 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
 
     def draw_text_selection(self, painter):
         """Draws a semi-transparent rectangle for text selection."""
-        offset_x = (self.image_label.width() - (self.current_pixmap.width() if self.current_pixmap else 0)) / 2
-        offset_y = (self.image_label.height() - (self.current_pixmap.height() if self.current_pixmap else 0)) / 2
         
         rect = QRectF(self.selection_start, self.selection_end).normalized()
-        screen_rect = QRectF(rect.left() * self.current_scale + offset_x,
-                            rect.top() * self.current_scale + offset_y,
-                            rect.width() * self.current_scale,
-                            rect.height() * self.current_scale)
+        screen_rect = self._pdf_rect_to_screen(fitz.Rect(rect.left(), rect.top(), rect.right(), rect.bottom()))
         
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(0, 120, 215, 80))
@@ -1109,21 +1217,28 @@ class PDFViewer(QScrollArea): # Change to QScrollArea for scrolling large pages
     def zoom_fit(self):
         if not self.current_pixmap: return
         viewport_size = self.viewport().size()
-        pixmap_size = self.current_pixmap.size() / self.current_scale
-        if pixmap_size.width() == 0 or pixmap_size.height() == 0: return
-        scale_w = viewport_size.width() / pixmap_size.width()
-        scale_h = viewport_size.height() / pixmap_size.height()
+        pw, ph = self._logical_size(self.current_pixmap)
+        pw, ph = pw / self.current_scale, ph / self.current_scale
+        if pw == 0 or ph == 0: return
+        scale_w = viewport_size.width() / pw
+        scale_h = viewport_size.height() / ph
         self.set_scale(min(scale_w, scale_h))
 
     def zoom_width(self):
         if not self.current_pixmap: return
         viewport_width = self.viewport().width()
-        pixmap_width = self.current_pixmap.width() / self.current_scale
+        pixmap_width = self._logical_size(self.current_pixmap)[0] / self.current_scale
         if pixmap_width == 0: return
         self.set_scale(viewport_width / pixmap_width)
 
     # --- Wheeler event for overscroll ---
     def wheelEvent(self, event):
+        try:
+            self._wheel_event_impl(event)
+        except Exception as e:
+            logger.exception(f"wheelEvent error: {e}")
+
+    def _wheel_event_impl(self, event):
         v_bar = self.verticalScrollBar()
         self.is_at_top = (v_bar.value() == v_bar.minimum())
         self.is_at_bottom = (v_bar.value() == v_bar.maximum())

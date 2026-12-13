@@ -106,44 +106,55 @@ class AIAssistantDock(QWidget):
             self.progress_bar.setVisible(False)
         self.main_window.status_bar.showMessage(message)
 
+    def _has_doc(self):
+        handler = self.main_window.pdf_handler
+        if not handler.doc:
+            self.add_message("Lütfen önce bir PDF belgesi açın.", "ai")
+            return False
+        return True
+
     def on_keywords_clicked(self):
+        if not self._has_doc():
+            return
         self.add_message("Belgedeki anahtar kavramlar çıkarılıyor...", "ai")
-        prompt = "Lütfen bu belgedeki anahtar kavramları ve aralarındaki ilişkileri liste şeklinde çıkar."
-        self.ai_handler.generate_response(prompt)
+        text = self.main_window.pdf_handler.get_text_range(0, 10)[:20000]
+        prompt = ("Lütfen bu belgedeki anahtar kavramları ve aralarındaki ilişkileri liste şeklinde çıkar."
+                  f"\n\nBELGE:\n{text}")
+        self._busy()
+        self.ai_handler.generate_response_async(prompt, use_context=False)
 
     def on_timeline_clicked(self):
+        if not self._has_doc():
+            return
         self.add_message("Belgedeki kronolojik olaylar analiz ediliyor...", "ai")
-        # Extract text for indexing/timeline (first 10 pages for now)
-        text = ""
-        for i in range(min(10, self.main_window.pdf_handler.page_count)):
-            text += self.main_window.pdf_handler.doc[i].get_text()
-            
-        # We can run this in background
+        # Text is extracted on the GUI thread; the AI call runs in background
+        text = self.main_window.pdf_handler.get_text_range(0, 10)[:20000]
+        self._busy()
+
+        def show(data):
+            self.progress_bar.setVisible(False)
+            if data and isinstance(data, list):
+                formatted = "### Zaman Çizelgesi\n\n"
+                for item in data:
+                    if isinstance(item, dict):
+                        formatted += f"- **{item.get('date', 'Belirsiz')}**: {item.get('event', '')}\n"
+                self.add_message(formatted, "ai")
+            else:
+                self.add_message("Zaman çizelgesi oluşturulamadı.", "ai")
+
+        self.ai_handler.run_async(self.struct_handler.generate_timeline_data, text, on_result=show)
+
+    def _busy(self):
         self.progress_bar.setVisible(True)
-        self.progress_bar.setRange(0, 0)
-        
-        # This is a bit blocking for now, ideally should be in a thread
-        data = self.struct_handler.generate_timeline_data(text)
-        self.progress_bar.setVisible(False)
-        
-        if data and isinstance(data, list):
-            formatted_timeline = "### Zaman Çizelgesi\n\n"
-            for item in data:
-                formatted_timeline += f"- **{item.get('date', 'Belirsiz')}**: {item.get('event', '')}\n"
-            self.add_message(formatted_timeline, "ai")
-        else:
-            self.add_message("Zaman çizelgesi oluşturulamadı.", "ai")
+        self.progress_bar.setRange(0, 0)  # Indeterminate
 
     def on_send_clicked(self):
         text = self.chat_input.text().strip()
         if text:
             self.add_message(text, "user")
             self.chat_input.clear()
-            self.progress_bar.setVisible(True)
-            self.progress_bar.setRange(0, 0) # Indeterminate
-            
-            # Start AI request
-            self.ai_handler.generate_response(text)
+            self._busy()
+            self.ai_handler.generate_response_async(text)
 
     @pyqtSlot(str)
     def on_ai_response(self, response):
@@ -156,11 +167,11 @@ class AIAssistantDock(QWidget):
         self.add_message(f"Hata: {error_msg}", "ai")
 
     def add_message(self, text, sender):
-        bubble = AIChatBubble(text, sender)
+        bubble = AIChatBubble(str(text), sender)
         # Add before the stretch
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
-        
-        # Scroll to bottom
-        self.scroll_area.verticalScrollBar().setValue(
-            self.scroll_area.verticalScrollBar().maximum()
-        )
+
+        # Scroll to bottom once the layout has been updated
+        from PyQt6.QtCore import QTimer
+        bar = self.scroll_area.verticalScrollBar()
+        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))

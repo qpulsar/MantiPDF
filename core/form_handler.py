@@ -36,15 +36,20 @@ class FormHandler:
         
         prompt = f"Şu form alanları için önerilerde bulun: {', '.join(field_names)}\n\nBAĞLAM:\n{context_text}"
         
-        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
         
+        if not response:
+            return {}
         try:
             import json
             clean_json = response.strip()
-            if clean_json.startswith("```json"):
-                clean_json = clean_json[7:-3].strip()
-            return json.loads(clean_json)
-        except:
+            if clean_json.startswith("```"):
+                clean_json = clean_json.split("\n", 1)[1] if "\n" in clean_json else clean_json[3:]
+                clean_json = clean_json.rsplit("```", 1)[0].strip()
+            data = json.loads(clean_json)
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            logging.getLogger("form_handler").warning(f"Could not parse form suggestions: {e}")
             return {}
 
     def fill_form(self, fitz_doc, data):

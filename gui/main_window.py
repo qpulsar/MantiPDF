@@ -1,22 +1,20 @@
 import sys
-import os # Import os
-import qt_material # Import qt_material to get its path
+import os
 import logging
 
-logger = logging.getLogger("main_window")
-
+import qt_material
 from PyQt6.QtGui import QAction, QIcon, QPainter, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
-from PyQt6.QtWidgets import QMainWindow, QApplication, QLabel, QMenu, QMenuBar, QFileDialog, QComboBox, QPushButton, \
-    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QMessageBox
-from PyQt6.QtCore import Qt, QSettings, QUrl
-from PyQt6.QtPrintSupport import QPrinter, QPrintDialog, QPrintPreviewDialog
+from PyQt6.QtWidgets import (QMainWindow, QApplication, QLabel, QMenuBar, QFileDialog, QComboBox, QPushButton,
+                             QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QMessageBox, QInputDialog, QLineEdit)
+from PyQt6.QtCore import Qt, QSettings, QStandardPaths
+from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+from qt_material import apply_stylesheet, set_icons_theme, get_theme
 
-from core.pdf_handler import PDFHandler 
+from core.pdf_handler import PDFHandler
 from gui.pdf_viewer import PDFViewer
-from gui.thumbnail_view import ThumbnailView 
+from gui.thumbnail_view import ThumbnailView
 from gui.toolbar_manager import ToolbarManager
 from gui.svg_utils import get_icon_for_theme
-from qt_material import apply_stylesheet, set_icons_theme, get_theme
 from gui.properties_bar import PropertiesBar
 from gui.about_dialog import AboutDialog
 from gui.ai_settings_dialog import AISettingsDialog
@@ -24,8 +22,22 @@ from core.ai_handler import AIHandler
 from gui.ai_assistant_dock import AIAssistantDock
 from core.professional_handler import ProfessionalHandler
 from core.form_handler import FormHandler
-from PyQt6.QtWidgets import QMainWindow, QApplication, QLabel, QMenu, QMenuBar, QFileDialog, QComboBox, QPushButton, \
-    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QMessageBox, QScrollArea
+
+logger = logging.getLogger("main_window")
+
+PDF_FILTER = "PDF Dosyaları (*.pdf);;Tüm Dosyalar (*)"
+
+
+class BusyCursor:
+    """Context manager that shows a wait cursor during long operations."""
+    def __enter__(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        return self
+
+    def __exit__(self, *exc):
+        QApplication.restoreOverrideCursor()
+        return False
+
 
 class MainWindow(QMainWindow):
     """Main application window for MantiPDF Editor."""
@@ -151,8 +163,15 @@ class MainWindow(QMainWindow):
         self.create_status_bar()
 
         # Restore window geometry and state (including toolbars and docks)
-        self.restoreGeometry(self.settings.value("geometry", b'')) # Provide default empty QByteArray
-        self.restoreState(self.settings.value("windowState", b'')) # Provide default empty QByteArray
+        try:
+            geometry = self.settings.value("geometry")
+            if geometry:
+                self.restoreGeometry(geometry)
+            state = self.settings.value("windowState")
+            if state:
+                self.restoreState(state)
+        except Exception as e:
+            logger.warning(f"Could not restore window state: {e}")
         
         # Ensure window is visible on screen
         geometry = self.geometry()
@@ -192,6 +211,8 @@ class MainWindow(QMainWindow):
         self._drop_overlay.setWordWrap(True)
         self._drop_overlay.hide()
 
+        self.pdf_viewer.clear_display()
+
     def create_menu_bar(self):
         """Create the application's menu bar."""
         menu_bar = QMenuBar(self)
@@ -203,17 +224,20 @@ class MainWindow(QMainWindow):
         self.add_menu_action(file_menu, "Save PDF", self.save_pdf, "Ctrl+S", "file-save")
         self.add_menu_action(file_menu, "Save As...", self.save_pdf_as, "Ctrl+Shift+S", "file-save-as")
         self.add_menu_action(file_menu, "Print", self.print_pdf, "Ctrl+P", "print")
+        file_menu.addSeparator()
+        self.add_menu_action(file_menu, "Close Document", self.close_pdf, "Ctrl+W")
+        self.add_menu_action(file_menu, "Quit", self.close, "Ctrl+Q")
 
         # --- Edit Menu ---
         edit_menu = menu_bar.addMenu("Edit")
-        self.add_menu_action(edit_menu, "Select", self.select_tool, shortcut="V", icon_name="tool-select")
+        self.add_menu_action(edit_menu, "Select", lambda checked=False, m="select": self._activate_tool(m), shortcut="V", icon_name="tool-select")
         edit_menu.addSeparator()
-        self.add_menu_action(edit_menu, "Add Note", self.add_note, icon_name="edit-add-note")
-        self.add_menu_action(edit_menu, "Add Text", self.add_text, icon_name="edit-add-text")
-        self.add_menu_action(edit_menu, "Add Line", self.add_line, icon_name="edit-add-line")
-        self.add_menu_action(edit_menu, "Highlight", self.highlight, icon_name="edit-highlight")
-        self.add_menu_action(edit_menu, "Add Circle", self.add_circle, icon_name="edit-add-circle")
-        self.add_menu_action(edit_menu, "Add Stamp", self.add_stamp, icon_name="edit-add-stamp")
+        self.add_menu_action(edit_menu, "Add Note", lambda checked=False, m="note": self._activate_tool(m), icon_name="edit-add-note")
+        self.add_menu_action(edit_menu, "Add Text", lambda checked=False, m="text": self._activate_tool(m), icon_name="edit-add-text")
+        self.add_menu_action(edit_menu, "Add Line", lambda checked=False, m="line": self._activate_tool(m), icon_name="edit-add-line")
+        self.add_menu_action(edit_menu, "Highlight", lambda checked=False, m="highlight": self._activate_tool(m), icon_name="edit-highlight")
+        self.add_menu_action(edit_menu, "Add Circle", lambda checked=False, m="circle": self._activate_tool(m), icon_name="edit-add-circle")
+        self.add_menu_action(edit_menu, "Add Stamp", lambda checked=False, m="stamp": self._activate_tool(m), icon_name="edit-add-stamp")
 
         # --- View Menu ---
         view_menu = menu_bar.addMenu("View")
@@ -285,38 +309,33 @@ class MainWindow(QMainWindow):
     def create_toolbars(self):
         # File toolbar
         file_toolbar = self.toolbar_manager.create_toolbar("File")
-        self.toolbar_manager.add_button(file_toolbar, "Open", "open", self.open_pdf).setShortcut("Ctrl+O")
-        self.toolbar_manager.add_button(file_toolbar, "Save", "file-save", self.save_pdf).setShortcut("Ctrl+S")
-        self.toolbar_manager.add_button(file_toolbar, "Save As", "file-save-as", self.save_pdf_as).setShortcut("Ctrl+Shift+S")
-        self.toolbar_manager.add_button(file_toolbar, "Print", "print", self.print_pdf).setShortcut("Ctrl+P")
+        self.toolbar_manager.add_button(file_toolbar, "Open", "open", self.open_pdf)
+        self.toolbar_manager.add_button(file_toolbar, "Save", "file-save", self.save_pdf)
+        self.toolbar_manager.add_button(file_toolbar, "Save As", "file-save-as", self.save_pdf_as)
+        self.toolbar_manager.add_button(file_toolbar, "Print", "print", self.print_pdf)
 
         # Print toolbar
         # print_toolbar = self.toolbar_manager.create_toolbar("Print")
-        # self.toolbar_manager.add_button(print_toolbar, "Print", "print", self.print_pdf).setShortcut("Ctrl+P")
 
         # Page toolbar
         page_toolbar = self.toolbar_manager.create_toolbar("Page")
-        self.toolbar_manager.add_button(page_toolbar, "Add Page", "page-add", self.add_page).setShortcut("Ctrl+Shift+N")
-        self.toolbar_manager.add_button(page_toolbar, "Delete Page", "page-delete", self.delete_page).setShortcut("Ctrl+Shift+D")
-        self.toolbar_manager.add_button(page_toolbar, "Rotate Left", "page-rotate-left", self.rotate_left).setShortcut("Ctrl+Shift+L")
-        self.toolbar_manager.add_button(page_toolbar, "Rotate Right", "page-rotate-right", self.rotate_right).setShortcut("Ctrl+Shift+R")
+        self.toolbar_manager.add_button(page_toolbar, "Add Page", "page-add", self.add_page)
+        self.toolbar_manager.add_button(page_toolbar, "Delete Page", "page-delete", self.delete_page)
+        self.toolbar_manager.add_button(page_toolbar, "Rotate Left", "page-rotate-left", self.rotate_left)
+        self.toolbar_manager.add_button(page_toolbar, "Rotate Right", "page-rotate-right", self.rotate_right)
         self.toolbar_manager.add_button(page_toolbar, "Rotate 180", "page-rotate-180", self.rotate_180)
 
         # View toolbar
         view_toolbar = self.toolbar_manager.create_toolbar("View")
         zoom_in_button = self.toolbar_manager.add_button(view_toolbar, "Zoom In", "zoom-in", self.zoom_in)
-        zoom_in_button.setShortcut("Ctrl++")
         zoom_out_button = self.toolbar_manager.add_button(view_toolbar, "Zoom Out", "zoom-out", self.zoom_out)
-        zoom_out_button.setShortcut("Ctrl+-")
         self.toolbar_manager.add_button(view_toolbar, "Zoom Fit", "zoom-fit", self.zoom_fit)
         self.toolbar_manager.add_button(view_toolbar, "Zoom Width", "zoom-width", self.zoom_width)
         
         # Navigation toolbar - Sayfa gezinme kontrolleri için ayrı bir toolbar
         navigation_toolbar = self.toolbar_manager.create_toolbar("Navigation")
         first_page_button = self.toolbar_manager.add_button(navigation_toolbar, "First Page", "go-first-page", self.first_page)
-        first_page_button.setShortcut("Home")
         previous_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Previous Page", "go-previous", self.previous_page)
-        previous_page_button.setShortcut("PgUp")
 
         # Add page number display/input
         self.page_label = QLabel("Page: 0 / 0")
@@ -325,9 +344,7 @@ class MainWindow(QMainWindow):
 
 
         next_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Next Page", "go-next", self.next_page)
-        next_page_button.setShortcut("PgDown")
         last_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Last Page", "go-last-page", self.last_page)
-        last_page_button.setShortcut("End")
 
 
         # Theme selection
@@ -360,136 +377,214 @@ class MainWindow(QMainWindow):
         self.toolbar_manager.add_button(edit_toolbar, "Merge PDF", "tool-merge", self.merge_pdf)
         self.toolbar_manager.add_button(edit_toolbar, "Split PDF", "tool-split", self.split_pdf)
 
+    # ------------------------------------------------------------------
+    # Document lifecycle helpers
+    # ------------------------------------------------------------------
+    def _last_dir(self):
+        d = self.settings.value("lastDir", "")
+        if d and os.path.isdir(d):
+            return d
+        return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or os.path.expanduser("~")
+
+    def _remember_dir(self, path):
+        try:
+            self.settings.setValue("lastDir", os.path.dirname(os.path.abspath(path)))
+        except Exception:
+            pass
+
+    def _update_window_title(self):
+        if self.pdf_handler.doc:
+            name = self.pdf_handler.filepath or self.pdf_handler.display_name or "Adsız"
+            star = " *" if self.pdf_handler.modified else ""
+            self.setWindowTitle(f"MantiPDF Editor - {name}{star}")
+        else:
+            self.setWindowTitle("MantiPDF Editor")
+
+    def refresh_document_views(self, page_index=None, rebuild_thumbnails=True):
+        """Single place that brings every view in sync with the document.
+
+        Must be called after any structural change (open, save, merge,
+        delete, move, add, rotate) - views drop all cached PyMuPDF objects.
+        """
+        if page_index is None:
+            page_index = self.current_page_index
+        if self.pdf_handler.doc and self.pdf_handler.page_count > 0:
+            page_index = max(0, min(page_index, self.pdf_handler.page_count - 1))
+        else:
+            page_index = -1
+        if rebuild_thumbnails:
+            if self.pdf_handler.doc:
+                self.thumbnail_view.update_thumbnails(self.pdf_handler)
+            else:
+                self.thumbnail_view.clear_thumbnails()
+        self.display_page(page_index)
+        self._update_window_title()
+
+    def _maybe_save_changes(self) -> bool:
+        """Asks to save unsaved changes. Returns False if the user cancelled."""
+        if not self.pdf_handler.doc or not self.pdf_handler.modified:
+            return True
+        reply = QMessageBox.question(
+            self, "Kaydedilmemiş Değişiklikler",
+            "Belgede kaydedilmemiş değişiklikler var. Kaydetmek ister misiniz?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if reply == QMessageBox.StandardButton.Cancel:
+            return False
+        if reply == QMessageBox.StandardButton.Save:
+            return bool(self.save_pdf())
+        return True
+
+    def _open_file(self, filepath, ask_save=True) -> bool:
+        """Opens a document (asking for a password if needed)."""
+        if not filepath:
+            return False
+        if ask_save and not self._maybe_save_changes():
+            return False
+        password = None
+        if PDFHandler.needs_password(filepath):
+            password, ok = QInputDialog.getText(
+                self, "Parola Gerekli", f"{os.path.basename(filepath)} parola korumalı.\nParola:",
+                QLineEdit.EchoMode.Password)
+            if not ok:
+                return False
+        with BusyCursor():
+            ok = self.pdf_handler.open_document(filepath, password)
+        if not ok:
+            QMessageBox.critical(self, "Hata", self.pdf_handler.last_error or "PDF dosyası açılamadı.")
+            # The previous document (if any) is still open and valid.
+            self.refresh_document_views(rebuild_thumbnails=False)
+            return False
+        self._remember_dir(filepath)
+        self.current_page_index = 0
+        self.ai_handler.reset_context()
+        self.refresh_document_views(0)
+        self._index_for_ai()
+        return True
+
+    def _index_for_ai(self):
+        """Starts background AI indexing (text is extracted here, on the GUI thread)."""
+        try:
+            if self.pdf_handler.doc:
+                key = f"{self.pdf_handler.filepath or self.pdf_handler.display_name}#{self.pdf_handler.revision}"
+                self.ai_handler.prepare_pdf_context(self.pdf_handler.get_all_page_texts(), key)
+        except Exception as e:
+            logger.warning(f"AI indexing could not be started: {e}")
+
+    def close_pdf(self):
+        """Closes the current document (asking to save changes)."""
+        if not self.pdf_handler.doc or not self._maybe_save_changes():
+            return
+        self.pdf_viewer.clear_display()
+        self.pdf_handler.close_document()
+        self.ai_handler.reset_context()
+        self.current_page_index = -1
+        self.refresh_document_views(-1)
+
     def open_pdf(self):
         """Opens a PDF file using a file dialog."""
-        filepath, _ = QFileDialog.getOpenFileName(self, "Open PDF File", "", "PDF Files (*.pdf)")
+        filepath, _ = QFileDialog.getOpenFileName(self, "PDF Aç", self._last_dir(), PDF_FILTER)
         if filepath:
-            # Close existing document first (handled within pdf_handler.open_document)
-            # self.pdf_handler.close_document() # No longer needed here
-            if self.pdf_handler.open_document(filepath):
-                self.current_page_index = 0
-                self.display_page(self.current_page_index)
-                self.update_thumbnails() # Update thumbnails after opening
-                self.update_status_bar()
-                self.setWindowTitle(f"MantiPDF Editor - {self.pdf_handler.filepath}")
-                
-                # Trigger AI indexing in background
-                self.ai_handler.prepare_pdf_context(self.pdf_handler.doc, filepath)
-            else:
-                QMessageBox.critical(self, "Hata", "PDF dosyası açılamadı.")
-                self.setWindowTitle("MantiPDF Editor")
-                self.pdf_viewer.clear_display()
-                self.thumbnail_view.clear_thumbnails()
-                self.update_status_bar()
+            self._open_file(filepath)
 
     def save_pdf(self):
-        """Save the PDF document along with notes."""
-        # First, save notes from the PDF viewer
-        if hasattr(self, 'pdf_viewer'):
-            self.pdf_viewer.save_notes()
-        # Then, proceed with PDF saving using the existing pdf_handler
-        result = self.pdf_handler.save_document()
-        return result
+        """Saves the document to its current file (Save As if it has none)."""
+        if not self.pdf_handler.doc:
+            self.status_bar.showMessage("Kaydedilecek belge yok.")
+            return False
+        if not self.pdf_handler.filepath:
+            return self.save_pdf_as()
+        with BusyCursor():
+            ok = self.pdf_handler.save_document()
+        # Saving over the open file re-opens the document -> refresh views
+        self.refresh_document_views(rebuild_thumbnails=False)
+        if ok:
+            self.status_bar.showMessage(f"Kaydedildi: {self.pdf_handler.filepath}", 5000)
+        else:
+            QMessageBox.critical(self, "Kaydetme Hatası", self.pdf_handler.last_error or "Belge kaydedilemedi.")
+            if not self.pdf_handler.doc:
+                self.refresh_document_views(-1)
+        return ok
 
     def save_pdf_as(self):
         """Saves the PDF file with a new name."""
         if not self.pdf_handler.doc:
             self.status_bar.showMessage("Kaydedilecek belge yok.")
-            return
-
-        filepath, _ = QFileDialog.getSaveFileName(self, "Save PDF As...", self.pdf_handler.filepath or ".", "PDF Files (*.pdf)")
-        if filepath:
-            if self.pdf_handler.save_document(filepath):
-                self.update_status_bar()
-                self.setWindowTitle(f"MantiPDF Editor - {self.pdf_handler.filepath}")
-                self.status_bar.showMessage(f"Belge kaydedildi: {filepath}")
-            else:
-                QMessageBox.critical(self, "Hata", f"Belge kaydedilemedi: {filepath}")
+            return False
+        suggested = self.pdf_handler.filepath or os.path.join(
+            self._last_dir(), os.path.splitext(self.pdf_handler.display_name or "belge")[0] + ".pdf")
+        filepath, _ = QFileDialog.getSaveFileName(self, "Farklı Kaydet", suggested, "PDF Dosyaları (*.pdf)")
+        if not filepath:
+            return False
+        if not filepath.lower().endswith(".pdf"):
+            filepath += ".pdf"
+        with BusyCursor():
+            ok = self.pdf_handler.save_document(filepath)
+        self.refresh_document_views(rebuild_thumbnails=False)
+        if ok:
+            self._remember_dir(filepath)
+            self.status_bar.showMessage(f"Belge kaydedildi: {filepath}", 5000)
+        else:
+            QMessageBox.critical(self, "Kaydetme Hatası", self.pdf_handler.last_error or f"Belge kaydedilemedi: {filepath}")
+        return ok
 
     def display_page(self, page_index):
         """Displays the page at the given index."""
         if self.pdf_handler.doc and 0 <= page_index < self.pdf_handler.page_count:
-            # Pass the handler and index to the viewer
             self.pdf_viewer.display_page(self.pdf_handler, page_index)
             self.current_page_index = page_index
-            self.update_status_bar()
-            # Update thumbnail selection without triggering signal loop
-            self.thumbnail_view.blockSignals(True)
-            items = self.thumbnail_view.findItems(f"Page {page_index + 1}", Qt.MatchFlag.MatchExactly)
-            if items:
-                self.thumbnail_view.setCurrentItem(items[0])
-            self.thumbnail_view.blockSignals(False)
+            self.thumbnail_view.select_page(page_index)
         else:
-            # Clear display if page index is invalid (e.g., after deleting last page)
             self.pdf_viewer.clear_display()
-            self.current_page_index = -1 # Indicate no page is selected
-            self.update_status_bar()
-
+            self.current_page_index = -1 if not self.pdf_handler.doc else 0
+            self.thumbnail_view.select_page(-1)
+        self.update_status_bar()
 
     def update_status_bar(self):
         """Updates the status bar with the current page number and modified status."""
         if self.pdf_handler.doc:
-            page_num_text = f"Page {self.current_page_index + 1} of {self.pdf_handler.page_count}"
+            page_num_text = f"Sayfa {self.current_page_index + 1} / {self.pdf_handler.page_count}"
             modified_text = " *" if self.pdf_handler.modified else ""
-            self.status_bar.showMessage(f"{page_num_text}{modified_text} | {self.pdf_handler.filepath or 'Untitled'}")
-            self.page_label.setText(page_num_text) # Update toolbar label too
+            name = self.pdf_handler.filepath or self.pdf_handler.display_name or "Adsız"
+            self.status_bar.showMessage(f"{page_num_text}{modified_text} | {name}")
+            self.page_label.setText(page_num_text)
         else:
-            self.status_bar.showMessage("No PDF loaded")
-            self.page_label.setText("Page: 0 / 0")
+            self.status_bar.showMessage("PDF yüklenmedi")
+            self.page_label.setText("Sayfa: 0 / 0")
+        self._update_window_title()
 
     def update_thumbnails(self):
         """Updates the thumbnail view with pages from the current document."""
         self.thumbnail_view.update_thumbnails(self.pdf_handler)
-        # Optionally select the current page's thumbnail
-        if self.pdf_handler.doc and 0 <= self.current_page_index < self.pdf_handler.page_count:
-             items = self.thumbnail_view.findItems(f"Page {self.current_page_index + 1}", Qt.MatchFlag.MatchExactly)
-             if items:
-                 self.thumbnail_view.setCurrentItem(items[0])
+        self.thumbnail_view.select_page(self.current_page_index)
 
     def on_thumbnail_selected(self):
         """Slot connected to thumbnail selection changes."""
         selected_items = self.thumbnail_view.selectedItems()
         if selected_items:
-            page_num = selected_items[0].data(Qt.ItemDataRole.UserRole) # Retrieve stored page number
-            if page_num is not None and page_num != self.current_page_index:
+            page_num = self.thumbnail_view.row(selected_items[0])
+            if 0 <= page_num < self.pdf_handler.page_count and page_num != self.current_page_index:
                 self.display_page(page_num)
 
     def on_page_moved(self, from_index, to_index):
         """Handles the reordering of pages from the thumbnail view."""
         if self.pdf_handler.move_page(from_index, to_index):
-            # The moved page is now at to_index. Let's make it the current page.
             self.current_page_index = to_index
-            
-            # Refresh UI to reflect the new order
-            self.update_thumbnails()
-            self.display_page(self.current_page_index)
+        elif self.pdf_handler.last_error:
+            QMessageBox.warning(self, "Hata", self.pdf_handler.last_error)
+        # Always rebuild: the view must reflect the real document order
+        self.refresh_document_views(self.current_page_index)
 
     def move_selected_page(self, direction):
-        """Moves the currently selected page using the reorder buttons."""
-        selected_items = self.thumbnail_view.selectedItems()
-        if not selected_items or not self.pdf_handler.doc:
+        """Moves the current page using the reorder buttons."""
+        if not self.pdf_handler.doc:
             return
-
-        from_index = self.thumbnail_view.row(selected_items[0])
+        from_index = self.current_page_index
         page_count = self.pdf_handler.page_count
-
-        if direction == "top":
-            to_index = 0
-        elif direction == "up":
-            to_index = from_index - 1
-        elif direction == "down":
-            to_index = from_index + 1
-        elif direction == "bottom":
-            to_index = page_count - 1
-        else:
-            return
-
-        if 0 <= to_index < page_count and from_index != to_index:
+        targets = {"top": 0, "up": from_index - 1, "down": from_index + 1, "bottom": page_count - 1}
+        to_index = targets.get(direction)
+        if to_index is not None and 0 <= to_index < page_count and from_index != to_index:
             self.on_page_moved(from_index, to_index)
-
-    # def save_pdf_as(self):
-    #     """Saves the PDF file with a new name."""
-    #     print("Save PDF As") # Replaced above
 
     def previous_page(self):
         """Displays the previous page."""
@@ -589,37 +684,36 @@ class MainWindow(QMainWindow):
 
     def add_page(self):
         """Adds a new blank page after the current page."""
-        if self.pdf_handler.add_blank_page(index=self.current_page_index + 1):
-            self.update_thumbnails() # Update thumbnails
-            self.display_page(self.current_page_index + 1) # Display the new page
-            self.update_status_bar()
+        if not self._check_doc_open():
+            return
+        new_index = self.current_page_index + 1
+        if self.pdf_handler.add_blank_page(index=new_index):
+            self.refresh_document_views(new_index)
         else:
-            QMessageBox.warning(self, "Hata", "Boş sayfa eklenemedi.")
-            logger.error("Failed to add blank page.")
+            QMessageBox.warning(self, "Hata", self.pdf_handler.last_error or "Boş sayfa eklenemedi.")
 
     def delete_page(self):
-        """Deletes the current page from the PDF file."""
-        if not self.pdf_handler.doc or self.current_page_index < 0:
+        """Deletes the current page from the document (after confirmation)."""
+        if not self.pdf_handler.doc or not (0 <= self.current_page_index < self.pdf_handler.page_count):
             self.status_bar.showMessage("Silinecek sayfa seçilmedi.")
             return
-
+        if self.pdf_handler.page_count <= 1:
+            QMessageBox.information(self, "Sayfa Silinemez",
+                                    "Belgedeki son sayfa silinemez. Bir PDF en az bir sayfa içermelidir.")
+            return
         page_to_delete = self.current_page_index
-        page_count_before = self.pdf_handler.page_count
-
+        reply = QMessageBox.question(self, "Sayfayı Sil",
+                                     f"Sayfa {page_to_delete + 1} silinsin mi?",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                     QMessageBox.StandardButton.Yes)
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         if self.pdf_handler.delete_page(page_to_delete):
-            self.update_thumbnails() # Update thumbnails
-            self.update_status_bar() # Update page count
-
-            # Decide which page to display next
-            new_page_index = -1
-            if self.pdf_handler.page_count > 0:
-                new_page_index = min(page_to_delete, self.pdf_handler.page_count - 1)
-
-            self.display_page(new_page_index) # Display adjacent page or clear if empty
-
+            self.refresh_document_views(min(page_to_delete, self.pdf_handler.page_count - 1))
+            self.status_bar.showMessage(f"Sayfa {page_to_delete + 1} silindi.", 5000)
         else:
-            QMessageBox.warning(self, "Hata", f"Sayfa {page_to_delete + 1} silinemedi.")
-            logger.error(f"Failed to delete page {page_to_delete}.")
+            QMessageBox.warning(self, "Hata", self.pdf_handler.last_error or f"Sayfa {page_to_delete + 1} silinemedi.")
+            self.refresh_document_views()
 
     def rotate_left(self):
         """Rotates the current page 90 degrees counter-clockwise (saat yönünün tersine)."""
@@ -635,105 +729,86 @@ class MainWindow(QMainWindow):
 
     def rotate_page(self, angle):
         """Rotates the current page by the specified angle and updates views."""
-        if self.pdf_handler.doc and 0 <= self.current_page_index < self.pdf_handler.page_count:
-            if self.pdf_handler.rotate_page(self.current_page_index, angle):
-                self.display_page(self.current_page_index) # Refresh the main view
-                self.update_thumbnails() # Update all thumbnails (rotation affects them)
-                self.update_status_bar()
-                self.pdf_viewer.update() # Explicitly update the PDF viewer
-            else:
-                QMessageBox.warning(self, "Hata", "Sayfa döndürülemedi.")
-                logger.error(f"Failed to rotate page {self.current_page_index} by {angle} degrees.")
-        else:
+        idx = self.current_page_index
+        if not (self.pdf_handler.doc and 0 <= idx < self.pdf_handler.page_count):
             self.status_bar.showMessage("Döndürülecek sayfa yüklü değil.")
+            return
+        if self.pdf_handler.rotate_page(idx, angle):
+            self.display_page(idx)
+            # Only the affected thumbnail needs to be re-rendered
+            item = self.thumbnail_view.item(idx)
+            pix = self.pdf_handler.get_page_pixmap(idx, scale=ThumbnailView.THUMB_SCALE,
+                                                   dpr=self.thumbnail_view.devicePixelRatioF())
+            if item is not None and pix is not None:
+                item.setIcon(QIcon(pix))
+        else:
+            QMessageBox.warning(self, "Hata", self.pdf_handler.last_error or "Sayfa döndürülemedi.")
+
+    def _merge_files(self, paths):
+        """Appends files to the open document and refreshes the UI once."""
+        if not paths:
+            return
+        with BusyCursor():
+            ok, errors = self.pdf_handler.merge_documents(paths)
+        self.refresh_document_views(self.current_page_index)
+        if ok:
+            self._index_for_ai()
+        if errors:
+            QMessageBox.warning(self, "Birleştirme",
+                                f"{len(paths)} dosyadan {ok} tanesi eklendi.\n\nEklenemeyenler:\n" + "\n".join(errors[:15]))
+        else:
+            self.status_bar.showMessage(f"{ok} dosya eklendi.", 5000)
 
     def merge_pdf(self):
-        """Merges another PDF into the current one."""
+        """Merges one or more PDFs into the current one."""
         if not self.pdf_handler.doc:
             QMessageBox.warning(self, "Hata", "Dosya birleştirmek için önce bir belge açın.")
             return
+        paths, _ = QFileDialog.getOpenFileNames(self, "Birleştirilecek PDF'leri Seç", self._last_dir(), PDF_FILTER)
+        if paths:
+            self._remember_dir(paths[0])
+            self._merge_files(paths)
 
-        filepath, _ = QFileDialog.getOpenFileName(self, "Select PDF to Merge", "", "PDF Files (*.pdf)")
-        if filepath:
-            if self.pdf_handler.merge_document(filepath):
-                 self.update_thumbnails()
-                 self.update_status_bar()
-                 self.status_bar.showMessage(f"Birleştirildi: {os.path.basename(filepath)}")
-            else:
-                 QMessageBox.warning(self, "Hata", f"Dosya birleştirilemedi:\n{filepath}")
-                 
     def merge_pdfs_in_folder(self):
         """Seçilen klasördeki PDF dosyalarını kullanıcı sırasına göre birleştirir."""
-        from PyQt6.QtWidgets import QMessageBox
-        try:
-            # Dialog'u içe aktar ve göster
-            from gui.merge_folder_dialog import MergeFolderDialog
-            dialog = MergeFolderDialog(self)
-            if dialog.exec() == dialog.DialogCode.Accepted:
-                pdf_paths = dialog.get_ordered_file_paths()
-                if not pdf_paths:
-                    QMessageBox.information(self, "Birleştirme", "Birleştirilecek PDF bulunamadı.")
-                    return
-                # Eğer açık belge yoksa ilk PDF'i aç, kalanları ekle
-                start_index = 0
-                if not self.pdf_handler.doc:
-                    if self.pdf_handler.open_document(pdf_paths[0]):
-                        self.current_page_index = 0
-                        self.display_page(self.current_page_index)
-                        start_index = 1
-                    else:
-                        QMessageBox.warning(self, "Birleştirme", f"Açılamadı: {pdf_paths[0]}")
-                        return
-                merged_count = 0
-                for path in pdf_paths[start_index:]:
-                    if self.pdf_handler.merge_document(path):
-                        merged_count += 1
-                    else:
-                        logger.error(f"Merge failed: {path}")
-                # UI güncelle
-                self.update_thumbnails()
-                self.update_status_bar()
-                QMessageBox.information(self, "Birleştirme Tamamlandı", 
-                                          f"{len(pdf_paths)} dosyadan {merged_count + (1 if start_index==1 else 0)} dosya birleştirildi.")
-        except Exception as e:
-            logger.error(f"merge_pdfs_in_folder error: {e}")
+        from gui.merge_folder_dialog import MergeFolderDialog
+        dialog = MergeFolderDialog(self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        pdf_paths = dialog.get_ordered_file_paths()
+        if not pdf_paths:
+            QMessageBox.information(self, "Birleştirme", "Birleştirilecek PDF bulunamadı.")
+            return
+        if not self.pdf_handler.doc:
+            # No document open: open the first file, append the rest
+            if not self._open_file(pdf_paths[0]):
+                return
+            pdf_paths = pdf_paths[1:]
+        self._merge_files(pdf_paths)
 
     def split_pdf(self):
         """Splits the current PDF into separate files based on user selection."""
         if not self.pdf_handler.doc:
             QMessageBox.warning(self, "Hata", "PDF bölmek için önce bir PDF dosyası açın.")
             return
-            
-        # Import the split dialog
         from gui.split_dialog import SplitDialog
-        
-        # Create and show the split dialog
         dialog = SplitDialog(self, self.pdf_handler.page_count)
-        if dialog.exec() == SplitDialog.DialogCode.Accepted:
-            # Get the output directory and page ranges from the dialog
-            output_dir = dialog.output_dir
-            page_ranges = dialog.get_page_ranges()
-            
-            # Split the PDF
-            split_all = dialog.split_all_radio.isChecked()
+        if dialog.exec() != SplitDialog.DialogCode.Accepted:
+            return
+        output_dir = dialog.output_dir
+        page_ranges = dialog.get_page_ranges()
+        split_all = dialog.split_all_radio.isChecked()
+        with BusyCursor():
             created_files = self.pdf_handler.split_pdf(output_dir, split_all, page_ranges)
-            
-            if created_files:
-                # Show success message with the number of created files
-                from PyQt6.QtWidgets import QMessageBox
-                QMessageBox.information(self, "PDF Bölme Başarılı", 
-                                      f"{len(created_files)} PDF dosyası oluşturuldu.\n\nKonum: {output_dir}")
-                
-                # Update status bar
-                self.status_bar.showMessage(f"{len(created_files)} PDF dosyası oluşturuldu.")
-            else:
-                # Show error message
-                from PyQt6.QtWidgets import QMessageBox
-                QMessageBox.warning(self, "PDF Bölme Başarısız", 
-                                  "PDF dosyası bölünürken bir hata oluştu.")
-                
-                # Update status bar
-                self.status_bar.showMessage("PDF bölme işlemi başarısız oldu.")
+        if created_files:
+            msg = f"{len(created_files)} PDF dosyası oluşturuldu.\n\nKonum: {output_dir}"
+            if self.pdf_handler.last_error:
+                msg += f"\n\nBazı dosyalar oluşturulamadı:\n{self.pdf_handler.last_error}"
+            QMessageBox.information(self, "PDF Bölme", msg)
+            self.status_bar.showMessage(f"{len(created_files)} PDF dosyası oluşturuldu.", 5000)
+        else:
+            QMessageBox.warning(self, "PDF Bölme Başarısız",
+                                self.pdf_handler.last_error or "PDF dosyası bölünürken bir hata oluştu.")
 
     # --- Zoom methods --- (Forward to PDFViewer)
     def zoom_in(self):
@@ -750,23 +825,14 @@ class MainWindow(QMainWindow):
 
     # --- Theme handling ---
     def _prepare_themed_icons(self):
-        """Uygulama başlangıcında tüm temalar için SVG ikonlarını hazırlar."""
+        """Ensures themed SVG icons exist (only the current theme at startup: fast)."""
         try:
-            import logging
-            # Tema hazırlığı sırasında qt_material'den gelen yoğun uyarıları sustur
-            logging.getLogger().setLevel(logging.ERROR)
-            
             from gui.svg_utils import create_themed_icons
             icons_dir = os.path.join(os.path.dirname(__file__), 'icons')
-            
-            # Tema dizinlerini kontrol et, yoksa oluştur
-            create_themed_icons(icons_dir)
-            
-            # Log seviyesini normale döndür
-            logging.getLogger().setLevel(logging.WARNING)
+            create_themed_icons(icons_dir, themes=[self.current_theme])
         except Exception as e:
             logger.error(f"Tema bazlı SVG ikonları hazırlanırken hata oluştu: {e}")
-            
+
     # _update_toolbar_icons metodu kaldırıldı ve toolbar_manager.py'deki update_button_icons metodu kullanılıyor
     
     def apply_theme(self, theme_name):
@@ -787,21 +853,13 @@ class MainWindow(QMainWindow):
                 theme_data = get_theme(theme_name)
                 if theme_data and 'icon_theme' in theme_data:
                     set_icons_theme(theme_data['icon_theme'])
-                    
-                    # Tema değiştiğinde önceden hazırlanmış tema bazlı SVG ikonlarını kullanacağız
-                    from gui.svg_utils import create_themed_icons
-                    icons_dir = os.path.join(os.path.dirname(__file__), 'icons')
-                    
-                    # Tema dizinlerini kontrol et, yoksa oluştur
-                    theme_dir = os.path.join(icons_dir, theme_name)
-                    if not os.path.exists(theme_dir):
-                        create_themed_icons(icons_dir)
-                else:
-                    # If no specific icon theme is defined, don't call set_icons_theme.
-                    pass
             except Exception as theme_error:
                 logger.warning(f"Error getting theme data: {theme_error}")
-            
+
+            # Bu tema için renklendirilmiş SVG ikonları yoksa oluştur
+            from gui.svg_utils import create_themed_icons
+            create_themed_icons(os.path.join(os.path.dirname(__file__), 'icons'), themes=[theme_name])
+
             # Tema ayarlarını kaydet
             self.current_theme = theme_name
             self.settings.setValue("theme", theme_name)
@@ -811,8 +869,7 @@ class MainWindow(QMainWindow):
             
             # Arayüzü yenile
             self.style().unpolish(self)
-            self.style().polish(self)
-            self.app.processEvents() 
+            self.style().polish(self) 
             
         except Exception as e:
             logger.error(f"ERROR applying theme {theme_name}: {e}")
@@ -838,22 +895,18 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def ai_summarize_doc(self):
-        """Triggers AI document summarization."""
-        if not self.pdf_handler.doc:
-            QMessageBox.warning(self, "Hata", "Özetlenecek bir PDF belgesi açık değil.")
+        """Triggers AI document summarization (runs in background)."""
+        if not self._check_doc_open():
             return
-
         self.show_ai_dock()
         self.ai_assistant_content.add_message("Belge özetleniyor, lütfen bekleyin...", "ai")
-        
-        # Extract text from PDF
-        text = ""
-        for i in range(min(5, self.pdf_handler.page_count)): # İlk 5 sayfayı özetleyelim şimdilik
-            page = self.pdf_handler.doc[i]
-            text += page.get_text()
-            
+        text = self.pdf_handler.get_text_range(0, 5)[:15000]
+        if not text.strip():
+            self.ai_assistant_content.add_message("Belgede okunabilir metin bulunamadı (taranmış bir PDF olabilir).", "ai")
+            return
         prompt = f"Lütfen aşağıdaki PDF içeriğini maddeler halinde özetle:\n\n{text}"
-        self.ai_handler.generate_response(prompt, system_prompt="Sen profesyonel bir özetleme asistanısın.")
+        self.ai_handler.generate_response_async(prompt, system_prompt="Sen profesyonel bir özetleme asistanısın.",
+                                                use_context=False)
 
     def toggle_ai_assistant(self):
         """Shows or hides the AI Assistant dock widget."""
@@ -871,9 +924,7 @@ class MainWindow(QMainWindow):
         """Performs an AI action on the currently selected text."""
         if not text:
             return
-
         self.show_ai_dock()
-        
         prompts = {
             "açıkla": f"Lütfen şu metni açıkla ve varsa karmaşık terimleri basitleştir:\n\n{text}",
             "özetle": f"Lütfen şu metni kısaca özetle:\n\n{text}",
@@ -882,113 +933,102 @@ class MainWindow(QMainWindow):
             "sadeleştir": f"Lütfen şu metni herkesin anlayabileceği şekilde (plain language) sadeleştir:\n\n{text}",
             "profesyonel": f"Lütfen şu metni kurumsal ve profesyonel bir tonla yeniden yaz:\n\n{text}"
         }
-        
         prompt = prompts.get(action_type, f"Şu metin üzerinde işlem yap: {text}")
-        
         self.ai_assistant_content.add_message(f"Seçili metin için '{action_type}' işlemi başlatıldı...", "ai")
-        self.ai_handler.generate_response(prompt, use_context=False) # Context kapalı çünkü spesifik metin istiyoruz
+        self.ai_handler.generate_response_async(prompt, use_context=False)
 
     def ai_analyze_contract(self):
         """Analyzes the current PDF as a contract."""
-        if not self.pdf_handler.doc:
+        if not self._check_doc_open():
             return
-            
         self.show_ai_dock()
         self.ai_assistant_content.add_message("Sözleşme analizi yapılıyor, bu biraz zaman alabilir...", "ai")
-        
-        # Extract text (first 15 pages for contract)
-        text = ""
-        for i in range(min(15, self.pdf_handler.page_count)):
-            text += self.pdf_handler.doc[i].get_text()
-            
-        self.prof_handler.analyze_contract(text)
+        text = self.pdf_handler.get_text_range(0, 15)[:40000]
+        self.ai_handler.run_async(self.prof_handler.analyze_contract, text,
+                                  on_result=lambda r: r and self.ai_assistant_content.add_message(r, "ai"))
 
     def ai_extract_invoice(self):
         """Extracts invoice data from the current PDF."""
-        if not self.pdf_handler.doc:
+        if not self._check_doc_open():
             return
-            
         self.show_ai_dock()
         self.ai_assistant_content.add_message("Fatura verileri ayıklanıyor...", "ai")
-        
-        # Extract text from first page usually enough for invoice
-        text = self.pdf_handler.doc[0].get_text()
-        self.prof_handler.extract_invoice_data(text)
+        text = self.pdf_handler.get_text_range(0, 2)
+        self.ai_handler.run_async(self.prof_handler.extract_invoice_data, text,
+                                  on_result=lambda r: r and self.ai_assistant_content.add_message(r, "ai"))
 
     def ai_form_assistant(self):
         """Detects form fields and suggests values."""
-        if not self.pdf_handler.doc:
+        if not self._check_doc_open():
             return
-            
         self.show_ai_dock()
-        fields = self.form_handler.detect_form_fields(self.pdf_handler.doc)
-        
+        try:
+            fields = self.form_handler.detect_form_fields(self.pdf_handler.doc)
+        except Exception as e:
+            logger.error(f"Form field detection failed: {e}")
+            fields = []
         if not fields:
             self.ai_assistant_content.add_message("Bu belgede etkileşimli form alanı tespit edilemedi.", "ai")
             return
-            
-        self.ai_assistant_content.add_message(f"Belgede {len(fields)} adet form alanı tespit edildi. Öneriler hazırlanıyor...", "ai")
-        
-        # Get context from first 3 pages
-        context = ""
-        for i in range(min(3, self.pdf_handler.page_count)):
-            context += self.pdf_handler.doc[i].get_text()
-            
-        suggestions = self.form_handler.suggest_form_values(fields, context)
-        
-        if suggestions:
-            msg = "### Form Önerileri\n\n"
-            for field, val in suggestions.items():
-                msg += f"- **{field}**: {val}\n"
-            msg += "\n*Formu bu verilerle doldurmak için tıklayın (Yakında)*"
-            self.ai_assistant_content.add_message(msg, "ai")
-        else:
-            self.ai_assistant_content.add_message("Form alanları için öneri oluşturulamadı.", "ai")
+        self.ai_assistant_content.add_message(
+            f"Belgede {len(fields)} adet form alanı tespit edildi. Öneriler hazırlanıyor...", "ai")
+        context = self.pdf_handler.get_text_range(0, 3)
+
+        def show(suggestions):
+            if suggestions:
+                msg = "### Form Önerileri\n\n"
+                for field, val in suggestions.items():
+                    msg += f"- **{field}**: {val}\n"
+                msg += "\n*Formu bu verilerle doldurmak için tıklayın (Yakında)*"
+                self.ai_assistant_content.add_message(msg, "ai")
+            else:
+                self.ai_assistant_content.add_message("Form alanları için öneri oluşturulamadı.", "ai")
+
+        self.ai_handler.run_async(self.form_handler.suggest_form_values, fields, context, on_result=show)
 
     def ai_compare_docs(self):
         """Compares current PDF with another one semantically."""
-        if not self.pdf_handler.doc:
+        if not self._check_doc_open():
             return
-            
-        file_path, _ = QFileDialog.getOpenFileName(self, "Karşılaştırılacak PDF'i Seç", "", "PDF Files (*.pdf)")
+        file_path, _ = QFileDialog.getOpenFileName(self, "Karşılaştırılacak PDF'i Seç", self._last_dir(), PDF_FILTER)
         if not file_path:
             return
-            
-        import fitz
-        doc2 = fitz.open(file_path)
-        
+        other = PDFHandler()
+        if not other.open_document(file_path):
+            QMessageBox.warning(self, "Hata", other.last_error or "Belge açılamadı.")
+            return
+        try:
+            text2 = other.get_text_range(0, 5)
+        finally:
+            other.close_document()
+        text1 = self.pdf_handler.get_text_range(0, 5)
+
         self.show_ai_dock()
-        self.ai_assistant_content.add_message(f"'{os.path.basename(file_path)}' ile anlamsal karşılaştırma yapılıyor...", "ai")
-        
-        # Extract text from both (first 5 pages)
-        text1 = ""
-        for i in range(min(5, self.pdf_handler.page_count)):
-            text1 += self.pdf_handler.doc[i].get_text()
-            
-        text2 = ""
-        for i in range(min(5, doc2.page_count)):
-            text2 += doc2[i].get_text()
-            
+        self.ai_assistant_content.add_message(
+            f"'{os.path.basename(file_path)}' ile anlamsal karşılaştırma yapılıyor...", "ai")
         prompt = (
             "Aşağıdaki iki metni anlamsal olarak karşılaştır. Sadece metin farklarını değil, "
             "içerik, ton ve ana fikir farklarını da belirt. Maddeler halinde özetle.\n\n"
             f"BELGE 1:\n{text1[:4000]}\n\nBELGE 2:\n{text2[:4000]}"
         )
-        
-        self.ai_handler.generate_response(prompt, system_prompt="Sen uzman bir belge analistisin.")
+        self.ai_handler.generate_response_async(prompt, system_prompt="Sen uzman bir belge analistisin.",
+                                                use_context=False)
 
     def ai_analyze_readability(self):
-        """Analyzes readability level of the document."""
-        if not self.pdf_handler.doc:
+        """Analyzes readability level of the current page."""
+        if not self._check_doc_open():
             return
-            
         self.show_ai_dock()
-        text = self.pdf_handler.doc[self.current_page_index].get_text()
+        text = self.pdf_handler.extract_text(max(0, self.current_page_index)) or ""
+        if not text.strip():
+            self.ai_assistant_content.add_message("Bu sayfada okunabilir metin bulunamadı.", "ai")
+            return
         prompt = (
-            f"Aşağıdaki metnin okunabilirlik seviyesini (A1-C2 arası) analiz et. "
-            "Cümle yapısı, kelime dağarcığı ve karmaşıklık açısından değerlendir.\n\nMetin: {text}"
+            "Aşağıdaki metnin okunabilirlik seviyesini (A1-C2 arası) analiz et. "
+            f"Cümle yapısı, kelime dağarcığı ve karmaşıklık açısından değerlendir.\n\nMetin: {text[:8000]}"
         )
-        self.ai_handler.generate_response(prompt)
+        self.ai_assistant_content.add_message("Okunabilirlik analizi yapılıyor...", "ai")
+        self.ai_handler.generate_response_async(prompt, use_context=False)
 
     # --- Edit Toolbar Actions ---
     def select_tool(self):
@@ -1068,6 +1108,12 @@ class MainWindow(QMainWindow):
                 self.pdf_viewer.set_annotation_mode(None)
                 self.status_bar.showMessage("Seçim iptal edildi.")
 
+    def _activate_tool(self, mode):
+        """Menu entry point for annotation tools: toggles the toolbar button."""
+        button = self.edit_buttons.get(mode)
+        if button is not None:
+            button.click()
+
     def _update_edit_buttons(self, active_mode):
         """Update the checked state of edit buttons based on the active mode."""
         self.properties_bar.configure_for_type(active_mode)
@@ -1120,11 +1166,15 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent):
         self._hide_drop_overlay()
         pdf_paths = [u.toLocalFile() for u in event.mimeData().urls()
-                     if u.toLocalFile().lower().endswith('.pdf')]
+                     if u.isLocalFile() and u.toLocalFile().lower().endswith('.pdf')]
         if not pdf_paths:
+            event.ignore()
             return
         event.acceptProposedAction()
-        self._handle_dropped_files(pdf_paths)
+        # Handle after the drop event returns: modal dialogs inside a drop
+        # handler block the OS drag source (notably on macOS / Windows).
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, lambda: self._handle_dropped_files(pdf_paths))
 
     def _show_drop_overlay(self, file_count: int):
         if self.pdf_handler.doc:
@@ -1149,22 +1199,11 @@ class MainWindow(QMainWindow):
 
     def _handle_dropped_files(self, pdf_paths: list):
         if not self.pdf_handler.doc:
-            # No document open — open first, then merge the rest
-            first = pdf_paths[0]
-            if self.pdf_handler.open_document(first):
-                self.current_page_index = 0
-                self.display_page(self.current_page_index)
-                self.update_thumbnails()
-                self.update_status_bar()
-                self.setWindowTitle(f"MantiPDF Editor - {self.pdf_handler.filepath}")
-                for extra in pdf_paths[1:]:
-                    self._merge_file(extra)
-            else:
-                QMessageBox.warning(self, "Hata", f"Dosya açılamadı:\n{first}")
+            if self._open_file(pdf_paths[0]):
+                self._merge_files(pdf_paths[1:])
             return
 
-        # A document is already open — ask what to do
-        names = "\n".join(os.path.basename(p) for p in pdf_paths)
+        names = "\n".join(os.path.basename(p) for p in pdf_paths[:20])
         msg = QMessageBox(self)
         msg.setWindowTitle("PDF Bırakıldı")
         msg.setText(f"Aşağıdaki dosyalar bırakıldı:\n{names}\n\nNe yapmak istiyorsunuz?")
@@ -1175,55 +1214,29 @@ class MainWindow(QMainWindow):
 
         clicked = msg.clickedButton()
         if clicked == open_btn:
-            first = pdf_paths[0]
-            if self.pdf_handler.open_document(first):
-                self.current_page_index = 0
-                self.display_page(self.current_page_index)
-                self.update_thumbnails()
-                self.update_status_bar()
-                self.setWindowTitle(f"MantiPDF Editor - {self.pdf_handler.filepath}")
-                for extra in pdf_paths[1:]:
-                    self._merge_file(extra)
-            else:
-                QMessageBox.warning(self, "Hata", f"Dosya açılamadı:\n{first}")
+            if self._open_file(pdf_paths[0]):
+                self._merge_files(pdf_paths[1:])
         elif clicked == add_btn:
-            for path in pdf_paths:
-                self._merge_file(path)
+            self._merge_files(pdf_paths)
 
     def _merge_file(self, filepath: str):
-        if self.pdf_handler.merge_document(filepath):
-            self.update_thumbnails()
-            self.update_status_bar()
-            self.status_bar.showMessage(f"Eklendi: {os.path.basename(filepath)}")
-        else:
-            QMessageBox.warning(self, "Hata", f"Dosya eklenemedi:\n{filepath}")
+        self._merge_files([filepath])
 
     # --- Window close event ---
     def closeEvent(self, event):
-        """Handle the window close event."""
-        # TODO: Check for unsaved changes before closing
-        if self.pdf_handler.modified:
-            # Ask user if they want to save changes
-            # reply = QMessageBox.question(self, 'Save Changes?',
-            #                            'The document has been modified. Save changes?',
-            #                            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
-            # if reply == QMessageBox.StandardButton.Save:
-            #     if not self.save_pdf():
-            #         event.ignore() # Prevent closing if save failed
-            #         return
-            # elif reply == QMessageBox.StandardButton.Cancel:
-            #     event.ignore()
-            #     return
-            pass # For now, just close
-
-        # Save preferences before closing
-        self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("windowState", self.saveState())
-        # Use the correct attribute name from PDFViewer
-        self.settings.setValue("zoomScale", self.pdf_viewer.current_scale) # Save current zoom scale
-        self.settings.setValue("theme", self.current_theme) # Ensure theme is saved (redundant but safe)
-
-        self.pdf_handler.close_document() # Ensure document is closed
+        """Handle the window close event (asks to save unsaved changes)."""
+        if not self._maybe_save_changes():
+            event.ignore()
+            return
+        try:
+            self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.setValue("windowState", self.saveState())
+            self.settings.setValue("zoomScale", self.pdf_viewer.current_scale)
+            self.settings.setValue("theme", self.current_theme)
+        except Exception as e:
+            logger.warning(f"Could not save settings: {e}")
+        self.pdf_viewer.clear_display()
+        self.pdf_handler.close_document()
         super().closeEvent(event)
 
     def create_status_bar(self):

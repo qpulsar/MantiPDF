@@ -23,7 +23,7 @@ class StructuringHandler:
         
         # We use a blocking call here or we can use signals. 
         # For simplicity in infrastructure, let's assume ai_handler has a direct call.
-        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
         
         return self._parse_json_response(response)
 
@@ -41,7 +41,7 @@ class StructuringHandler:
         
         prompt = f"Lütfen şu metni bir bilgi grafına (knowledge graph) dönüştür:\n\n{text}"
         
-        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
         
         return self._parse_json_response(response)
 
@@ -58,7 +58,7 @@ class StructuringHandler:
         
         prompt = f"Lütfen şu metindeki olayların zaman çizelgesini çıkar:\n\n{text}"
         
-        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
         
         return self._parse_json_response(response)
 

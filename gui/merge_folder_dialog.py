@@ -31,6 +31,7 @@ class MergeFolderDialog(QDialog):
         # Seçenekler
         options_layout = QHBoxLayout()
         self.include_subdirs_chk = QCheckBox("Alt klasörleri dahil et")
+        self.include_subdirs_chk.toggled.connect(lambda _: self.folder_path and self._load_pdfs())
         options_layout.addWidget(self.include_subdirs_chk)
         options_layout.addStretch(1)
         main_layout.addLayout(options_layout)
@@ -94,51 +95,67 @@ class MergeFolderDialog(QDialog):
             self.list_widget.addItem(item)
         self.ok_btn.setEnabled(self.list_widget.count() > 0)
 
+    @staticmethod
+    def _is_pdf_name(fn):
+        # Skip hidden files such as macOS '._name.pdf' metadata files
+        return fn.lower().endswith('.pdf') and not fn.startswith('.')
+
     def _find_pdfs(self, root, include_subdirs):
         result = []
+        if not root or not os.path.isdir(root):
+            return result
         if include_subdirs:
-            for dirpath, _, filenames in os.walk(root):
+            for dirpath, _, filenames in os.walk(root, onerror=lambda e: None):
                 for fn in filenames:
-                    if fn.lower().endswith('.pdf'):
+                    if self._is_pdf_name(fn):
                         result.append(os.path.join(dirpath, fn))
         else:
             try:
                 for fn in os.listdir(root):
-                    if fn.lower().endswith('.pdf'):
-                        result.append(os.path.join(root, fn))
-            except FileNotFoundError:
+                    full = os.path.join(root, fn)
+                    if self._is_pdf_name(fn) and os.path.isfile(full):
+                        result.append(full)
+            except OSError:
                 pass
         # Varsayılan olarak isim artan sırada
         result.sort(key=lambda p: os.path.basename(p).lower())
         return result
 
     def _sort_by_name(self, reverse=False):
-        items = [self.list_widget.item(i) for i in range(self.list_widget.count())]
+        # NOTE: QListWidget.clear() deletes the C++ items; re-adding the old
+        # Python wrappers afterwards crashed the application. takeItem()
+        # transfers ownership back to Python instead.
+        items = []
+        while self.list_widget.count():
+            items.append(self.list_widget.takeItem(0))
         items.sort(key=lambda it: it.text().lower(), reverse=reverse)
-        self.list_widget.clear()
         for it in items:
             self.list_widget.addItem(it)
 
     def _move_up(self):
-        rows = sorted([idx.row() for idx in self.list_widget.selectedIndexes()])
-        if not rows:
+        rows = sorted({idx.row() for idx in self.list_widget.selectedIndexes()})
+        if not rows or rows[0] == 0:
             return
-        if rows[0] == 0:
-            return
+        moved = []
         for row in rows:
             item = self.list_widget.takeItem(row)
             self.list_widget.insertItem(row - 1, item)
+            moved.append(item)
+        self.list_widget.clearSelection()
+        for item in moved:
             item.setSelected(True)
 
     def _move_down(self):
-        rows = sorted([idx.row() for idx in self.list_widget.selectedIndexes()], reverse=True)
-        if not rows:
+        rows = sorted({idx.row() for idx in self.list_widget.selectedIndexes()}, reverse=True)
+        if not rows or rows[0] == self.list_widget.count() - 1:
             return
-        if rows[0] == self.list_widget.count() - 1:
-            return
+        moved = []
         for row in rows:
             item = self.list_widget.takeItem(row)
             self.list_widget.insertItem(row + 1, item)
+            moved.append(item)
+        self.list_widget.clearSelection()
+        for item in moved:
             item.setSelected(True)
 
     def _accept_if_valid(self):

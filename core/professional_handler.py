@@ -18,7 +18,7 @@ class ProfessionalHandler:
         
         prompt = f"Lütfen aşağıdaki sözleşmeyi analiz et:\n\n{text}"
         
-        return self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        return self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
 
     def extract_invoice_data(self, text):
         """Extracts structured data from an invoice or financial document."""
@@ -31,5 +31,5 @@ class ProfessionalHandler:
         
         prompt = f"Lütfen şu belgeden fatura verilerini çıkar:\n\n{text}"
         
-        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False)
+        response = self.ai_handler.generate_response(prompt, system_prompt=system_prompt, use_context=False, emit=False)
         return response # Raw JSON response from LLM

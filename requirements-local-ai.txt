@@ -1,0 +1,5 @@
+# Optional: offline AI with a local GGUF model (AI Ayarları > Lokal AI)
+# Needs a C/C++ toolchain (Xcode CLT on macOS, MSVC Build Tools on Windows,
+# build-essential + cmake on Linux) unless a prebuilt wheel exists.
+-r requirements.txt
+llama-cpp-python>=0.2.76

@@ -1,7 +1,7 @@
 import os
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, 
                              QLineEdit, QPushButton, QComboBox, QGroupBox, 
-                             QFormLayout, QMessageBox, QTabWidget, QWidget)
+                             QFormLayout, QMessageBox, QTabWidget, QWidget, QProgressBar)
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from core.security_manager import SecurityManager
@@ -119,10 +119,36 @@ class AISettingsDialog(QDialog):
         # --- Local Tab ---
         self.local_tab = QWidget()
         local_layout = QFormLayout(self.local_tab)
+        
+        self.local_model_selector = QComboBox()
+        from core.local_ai_manager import LocalAIManager
+        self.local_manager = LocalAIManager()
+        self.local_model_selector.addItems(list(self.local_manager.RECOMMENDED_MODELS.keys()))
+        self.local_model_selector.currentTextChanged.connect(self.update_local_model_status)
+        
+        self.local_status_label = QLabel("Durum: Kontrol ediliyor...")
+        self.local_download_btn = QPushButton("Modeli İndir")
+        self.local_download_btn.clicked.connect(self.start_local_download)
+        
+        self.local_progress = QProgressBar()
+        self.local_progress.setVisible(False)
+        
+        local_layout.addRow("Model Seçin:", self.local_model_selector)
+        local_layout.addRow("Durum:", self.local_status_label)
+        local_layout.addRow("", self.local_download_btn)
+        local_layout.addRow("", self.local_progress)
+        
         self.local_url = QLineEdit()
         self.local_url.setPlaceholderText("http://localhost:11434")
-        local_layout.addRow("Ollama/Local URL:", self.local_url)
-        self.tabs.addTab(self.local_tab, "Yerel (Ollama)")
+        local_layout.addRow("Harici Ollama URL (Opsiyonel):", self.local_url)
+        
+        self.tabs.addTab(self.local_tab, "Lokal AI (Gömülü)")
+        
+        # Connect signals (using lambda or method to avoid issues if manager not fully ready)
+        self.local_manager.download_progress.connect(self.on_download_progress)
+        self.local_manager.download_completed.connect(self.on_download_completed)
+        
+        self.update_local_model_status()
 
         layout.addWidget(self.tabs)
 
@@ -152,6 +178,7 @@ class AISettingsDialog(QDialog):
         self.anthropic_model.setCurrentText(settings.value("anthropic_model", "claude-sonnet-4.6"))
         self.gemini_model.setCurrentText(settings.value("gemini_model", "gemini-3.1-flash"))
         self.kimi_model.setCurrentText(settings.value("kimi_model", "kimi-k2.6"))
+        self.local_model_selector.setCurrentText(settings.value("local_model_name", "Llama 3.2 3B (Dengeli)"))
         self.local_url.setText(settings.value("local_url", "http://localhost:11434"))
 
     def save_settings(self):
@@ -168,6 +195,7 @@ class AISettingsDialog(QDialog):
         settings.setValue("anthropic_model", self.anthropic_model.currentText())
         settings.setValue("gemini_model", self.gemini_model.currentText())
         settings.setValue("kimi_model", self.kimi_model.currentText())
+        settings.setValue("local_model_name", self.local_model_selector.currentText())
         settings.setValue("local_url", self.local_url.text().strip())
         
         if success:
@@ -262,3 +290,39 @@ class AISettingsDialog(QDialog):
             QMessageBox.information(self, "Başarılı", f"{len(model_names)} adet model başarıyla güncellendi.")
         except Exception as e:
             QMessageBox.critical(self, "Hata", f"Modeller alınamadı: {str(e)}")
+
+    # --- Local AI Management ---
+    def update_local_model_status(self):
+        model_name = self.local_model_selector.currentText()
+        if self.local_manager.is_model_installed(model_name):
+            self.local_status_label.setText("Durum: ✅ Yüklü")
+            self.local_status_label.setStyleSheet("color: green;")
+            self.local_download_btn.setText("Yeniden İndir")
+        else:
+            self.local_status_label.setText("Durum: ❌ Yüklü Değil")
+            self.local_status_label.setStyleSheet("color: red;")
+            self.local_download_btn.setText("Modeli İndir")
+
+    def start_local_download(self):
+        model_name = self.local_model_selector.currentText()
+        reply = QMessageBox.question(self, "Onay", 
+                                   f"{model_name} indirilecek. Bu işlem internet hızınıza bağlı olarak zaman alabilir.\nDevam edilsin mi?",
+                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            self.local_download_btn.setEnabled(False)
+            self.local_progress.setVisible(True)
+            self.local_progress.setRange(0, 0) # Indeterminate progress
+            self.local_manager.download_model(model_name)
+
+    def on_download_progress(self, progress, status):
+        self.local_status_label.setText(f"Durum: {status}")
+
+    def on_download_completed(self, success, message):
+        self.local_download_btn.setEnabled(True)
+        self.local_progress.setVisible(False)
+        if success:
+            QMessageBox.information(self, "Başarılı", "Model başarıyla indirildi ve kullanıma hazır.")
+            self.update_local_model_status()
+        else:
+            QMessageBox.critical(self, "Hata", f"İndirme başarısız: {message}")
+            self.update_local_model_status()
