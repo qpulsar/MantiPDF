@@ -1,32 +1,25 @@
-import os
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, 
-                             QLineEdit, QPushButton, QLabel, QScrollArea, 
-                             QFrame, QSplitter, QProgressBar)
-from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QTextCursor, QFont
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
+
 from core.structuring_handler import StructuringHandler
+from gui import theme
+
 
 class AIChatBubble(QFrame):
     """A single message bubble in the chat UI."""
     def __init__(self, text, sender="user", parent=None):
         super().__init__(parent)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        user = sender == "user"
+        self.setObjectName("bubbleUser" if user else "bubbleAi")
         layout = QVBoxLayout(self)
-        
-        self.sender_label = QLabel(sender.upper())
-        self.sender_label.setStyleSheet("font-weight: bold; font-size: 10px; color: gray;")
-        
-        self.text_label = QLabel(text)
+        layout.setContentsMargins(12, 9, 12, 9)
+        self.text_label = QLabel()
+        self.text_label.setTextFormat(Qt.TextFormat.PlainText if user else Qt.TextFormat.MarkdownText)
+        self.text_label.setText(text)
         self.text_label.setWordWrap(True)
         self.text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        
-        if sender == "user":
-            self.setStyleSheet("background-color: rgba(0, 150, 136, 0.1); border-radius: 10px; margin-left: 20px;")
-        else:
-            self.setStyleSheet("background-color: rgba(255, 255, 255, 0.05); border-radius: 10px; margin-right: 20px;")
-            
-        layout.addWidget(self.sender_label)
         layout.addWidget(self.text_label)
+
 
 class AIAssistantDock(QWidget):
     """Dockable widget for AI interactions (Chat, Summarize, etc.)."""
@@ -42,52 +35,67 @@ class AIAssistantDock(QWidget):
         self.connect_signals()
 
     def setup_ui(self):
+        self.setObjectName("panel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(5, 5, 5, 5)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        # --- Quick Actions ---
-        actions_layout = QHBoxLayout()
-        self.summarize_btn = QPushButton("Özetle")
-        self.summarize_btn.setToolTip("Tüm belgeyi özetle")
-        self.keywords_btn = QPushButton("Anahtar Kelimeler")
-        self.timeline_btn = QPushButton("Zaman Çizelgesi")
-        
-        actions_layout.addWidget(self.summarize_btn)
-        actions_layout.addWidget(self.keywords_btn)
-        actions_layout.addWidget(self.timeline_btn)
-        layout.addLayout(actions_layout)
+        header = QFrame(objectName="panelHeader")
+        header.setFixedHeight(44)
+        head = QHBoxLayout(header)
+        head.setContentsMargins(14, 0, 8, 0)
+        head.addWidget(QLabel("Yapay zekâ"))
+        head.addStretch(1)
+        layout.addWidget(header)
 
-        # --- Chat Area ---
+        # --- Quick actions ---
+        actions = QHBoxLayout()
+        actions.setContentsMargins(12, 10, 12, 4)
+        actions.setSpacing(6)
+        self.summarize_btn = QPushButton("Özetle", toolTip="Belgeyi özetle")
+        self.keywords_btn = QPushButton("Kavramlar", toolTip="Anahtar kavramları çıkar")
+        self.timeline_btn = QPushButton("Zaman çizelgesi", toolTip="Belgedeki olayları tarih sırasıyla listele")
+        for b in (self.summarize_btn, self.keywords_btn, self.timeline_btn):
+            b.setStyleSheet("padding: 5px 9px;")
+            actions.addWidget(b)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        # --- Chat ---
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        
-        self.chat_container = QWidget()
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chat_container = QWidget(objectName="panel")
         self.chat_layout = QVBoxLayout(self.chat_container)
+        self.chat_layout.setContentsMargins(12, 8, 12, 8)
+        self.chat_layout.setSpacing(8)
         self.chat_layout.addStretch()
-        
         self.scroll_area.setWidget(self.chat_container)
-        layout.addWidget(self.scroll_area)
+        layout.addWidget(self.scroll_area, 1)
 
-        # --- Progress Bar (Hidden by default) ---
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setFixedHeight(2)
         layout.addWidget(self.progress_bar)
 
-        # --- Input Area ---
-        input_layout = QHBoxLayout()
+        # --- Input ---
+        footer = QFrame(objectName="panelFooter")
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(12, 10, 12, 10)
         self.chat_input = QLineEdit()
-        self.chat_input.setPlaceholderText("PDF hakkında bir soru sorun...")
+        self.chat_input.setPlaceholderText("Belge hakkında soru sorun…")
+        self.chat_input.setMinimumHeight(32)
         self.chat_input.returnPressed.connect(self.on_send_clicked)
-        
-        self.send_btn = QPushButton("Gönder")
+        self.send_btn = QToolButton(toolTip="Gönder")
+        self.send_btn.setProperty("primary", True)
+        theme.set_icon(self.send_btn, "send")
         self.send_btn.clicked.connect(self.on_send_clicked)
-        
-        input_layout.addWidget(self.chat_input)
-        input_layout.addWidget(self.send_btn)
-        layout.addLayout(input_layout)
+        row.addWidget(self.chat_input)
+        row.addWidget(self.send_btn)
+        layout.addWidget(footer)
 
     def connect_signals(self):
         self.ai_handler.response_received.connect(self.on_ai_response)
@@ -104,7 +112,7 @@ class AIAssistantDock(QWidget):
             self.progress_bar.setRange(0, 0)
         else:
             self.progress_bar.setVisible(False)
-        self.main_window.status_bar.showMessage(message)
+        self.main_window.status_bar.showMessage(message, 6000)
 
     def _has_doc(self):
         handler = self.main_window.pdf_handler
@@ -172,6 +180,5 @@ class AIAssistantDock(QWidget):
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
 
         # Scroll to bottom once the layout has been updated
-        from PyQt6.QtCore import QTimer
         bar = self.scroll_area.verticalScrollBar()
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))

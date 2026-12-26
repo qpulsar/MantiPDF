@@ -21,7 +21,13 @@ class PDFHandler:
       thread only.
     """
 
+    MAX_UNDO = 50
+    MAX_UNDO_BYTES = 400 * 1024 * 1024
+
     def __init__(self):
+        self._undo: list[dict] = []
+        self._redo: list[dict] = []
+        self._password: str | None = None
         self.doc: fitz.Document | None = None
         self.filepath: str | None = None
         self.modified: bool = False
@@ -92,6 +98,7 @@ class PDFHandler:
 
         self.close_document()
         self.doc = new_doc
+        self._password = password
         abs_path = os.path.abspath(filepath)
         self.display_name = os.path.basename(abs_path)
         # Non-PDF sources (images etc.) are converted; never overwrite the
@@ -114,6 +121,8 @@ class PDFHandler:
         self.display_name = ""
         self.annotations = None
         self.modified = False
+        self._password = None
+        self._clear_history()
         self._bump()
 
     @property
@@ -183,6 +192,21 @@ class PDFHandler:
             logger.error(f"Error getting pixmap for page {page_num}: {e}")
             return None
 
+    def render_clip(self, page_num: int, scale: float, dpr: float, clip) -> QPixmap | None:
+        """Renders only ``clip`` (visible page coordinates, points)."""
+        page = self.get_page(page_num)
+        if page is None:
+            return None
+        try:
+            f = scale * dpr
+            pix = page.get_pixmap(matrix=fitz.Matrix(f, f), clip=fitz.Rect(clip), alpha=False)
+            qpix = QPixmap.fromImage(self.fitz_pixmap_to_qimage(pix))
+            qpix.setDevicePixelRatio(dpr)
+            return qpix
+        except Exception as e:
+            logger.error(f"Error rendering part of page {page_num}: {e}")
+            return None
+
     # -------------------------------------------------------------------- save
     def save_document(self, filepath: str | None = None) -> bool:
         """Saves the document. If filepath is None, saves to the original path.
@@ -213,7 +237,8 @@ class PDFHandler:
         fd, temp_path = tempfile.mkstemp(suffix=".pdf", prefix=".mantipdf-", dir=target_dir)
         os.close(fd)
         try:
-            self.doc.save(temp_path, garbage=3, deflate=True)
+            # KEEP: PyMuPDF would otherwise silently drop the password protection
+            self.doc.save(temp_path, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP)
         except Exception as e:
             self._safe_remove(temp_path)
             self._set_error(f"Belge kaydedilemedi: {e}")
@@ -229,7 +254,7 @@ class PDFHandler:
             # Continue working on the newly saved file.
             self.filepath = save_path
             self.display_name = os.path.basename(save_path)
-            self.modified = False
+            self._mark_saved()
             return True
 
         # Saving over the currently open file: the source file must be closed
@@ -251,6 +276,8 @@ class PDFHandler:
                 with open(temp_path, "rb") as f:
                     data = f.read()
                 self.doc = fitz.open("pdf", data)
+                if self.doc.needs_pass:
+                    self.doc.authenticate(self._password or "")
                 self.annotations = PDFAnnotations(self)
                 self.modified = True
             except Exception as e:
@@ -265,6 +292,8 @@ class PDFHandler:
 
         try:
             self.doc = fitz.open(save_path)
+            if self.doc.needs_pass:
+                self.doc.authenticate(self._password or "")
             self.annotations = PDFAnnotations(self)
         except Exception as e:
             self.doc = None
@@ -272,8 +301,13 @@ class PDFHandler:
             self._set_error(f"Kaydedilen dosya yeniden açılamadı: {e}")
             return False
 
-        self.modified = False
+        self._mark_saved()
         return True
+
+    def _mark_saved(self):
+        self.modified = False
+        for state in self._undo + self._redo:
+            state["modified"] = True
 
     @staticmethod
     def _safe_remove(path: str):
@@ -292,6 +326,7 @@ class PDFHandler:
             logger.warning(f"Invalid rotation angle: {angle}")
             return False
         try:
+            self._checkpoint("Sayfa döndürme", page_num)
             page = self.doc[page_num]
             page.set_rotation((page.rotation + angle) % 360)
             self.modified = True
@@ -317,6 +352,7 @@ class PDFHandler:
                 target = -1 if to_index == count - 1 else to_index + 1
             else:
                 target = to_index
+            self._checkpoint("Sayfa taşıma", from_index)
             self.doc.move_page(from_index, target)
             self.modified = True
             self._bump()
@@ -339,6 +375,7 @@ class PDFHandler:
                     width, height = ref.rect.width, ref.rect.height
                 else:
                     width, height = 595, 842
+            self._checkpoint("Boş sayfa ekleme", max(index - 1, 0))
             self.doc.new_page(pno=index if index < count else -1, width=width, height=height)
             self.modified = True
             self._bump()
@@ -356,6 +393,7 @@ class PDFHandler:
             self._set_error("Belgedeki son sayfa silinemez.")
             return False
         try:
+            self._checkpoint("Sayfa silme", page_num)
             self.doc.delete_page(page_num)
             self.modified = True
             self._bump()
@@ -365,7 +403,7 @@ class PDFHandler:
             return False
 
     # -------------------------------------------------------------- merge/split
-    def merge_document(self, other_pdf_path: str, password: str | None = None) -> bool:
+    def merge_document(self, other_pdf_path: str, password: str | None = None, undoable: bool = True) -> bool:
         """Appends another document (PDF, or any format PyMuPDF can convert) to the current one."""
         self.last_error = ""
         if not self.doc:
@@ -377,6 +415,8 @@ class PDFHandler:
             self._set_error(f"{os.path.basename(other_pdf_path)}: {e}")
             return False
         try:
+            if undoable:
+                self._checkpoint("Belge birleştirme", None)
             self.doc.insert_pdf(other)
             self.modified = True
             self._bump()
@@ -394,11 +434,15 @@ class PDFHandler:
     def merge_documents(self, paths: list[str]) -> tuple[int, list[str]]:
         """Merges many files. Returns (success_count, [error messages])."""
         ok, errors = 0, []
+        if self.doc and paths:
+            self._checkpoint("Belge birleştirme", None)      # one undo step for all files
         for path in paths:
-            if self.merge_document(path):
+            if self.merge_document(path, undoable=False):
                 ok += 1
             else:
                 errors.append(self.last_error or os.path.basename(path))
+        if not ok and self._undo and self.doc and paths:
+            self._undo.pop()
         return ok, errors
 
     def split_pdf(self, output_dir: str, split_all: bool, page_ranges: list[tuple[int, int]] | None) -> list[str]:
@@ -485,59 +529,79 @@ class PDFHandler:
             return False
 
     # ------------------------------------------------------------- annotations
-    def add_note(self, page_index, rect, content, username=None, color=(1, 1, 0)):
-        if self.annotations:
-            return self.annotations.add_note(page_index, rect, content, username, color)
-        return None
+    def list_annotations(self, pno: int) -> list[dict]:
+        return self.annotations.list(pno) if self.annotations else []
 
-    def add_textbox(self, page_index, rect, content, fontsize=12, color=(0, 0, 0), fontname="helv"):
-        if self.annotations:
-            return self.annotations.add_text_annotation(page_index, rect, content, fontsize, color, fontname)
-        return None
+    def edit(self, label: str, fn, *args, page: int | None = None):
+        """Runs a document-changing callable as one undoable step.
 
-    def add_line(self, page_index, start_point, end_point, color=(1, 0, 0), width=2.0, arrow_type="none"):
-        if self.annotations:
-            return self.annotations.add_line_annotation(page_index, start_point, end_point, color, width, arrow_type)
-        return None
-
-    def add_circle(self, page_index, rect, color=(1, 0, 0), fill_color=None, width=2.0):
-        if self.annotations:
-            return self.annotations.add_circle_annotation(page_index, rect, color, fill_color, width)
-        return None
-
-    def add_highlight(self, page_index, rect, color=(1, 1, 0)):
-        if self.annotations:
-            return self.annotations.add_highlight_annotation(page_index, rect, color)
-        return None
-
-    def add_stamp(self, page_index, rect, stamp_index=0):
-        if self.annotations:
-            return self.annotations.add_stamp_annotation(page_index, rect, stamp_index)
-        return None
-
-    def get_annot_at_point(self, page_index, point):
-        page = self.get_page(page_index)
-        if page is None:
+        Returns its result, or None when it failed (``last_error`` is set and
+        the document is rolled back to the state before the call).
+        """
+        if not self.doc:
             return None
+        self.last_error = ""
+        self._checkpoint(label, page)
         try:
-            fitz_point = fitz.Point(point.x(), point.y())
-            for annot in page.annots():
-                if fitz_point in annot.rect:
-                    return annot
+            result = fn(*args)
         except Exception as e:
-            logger.error(f"Error finding annotation: {e}")
-        return None
-
-    def get_annotation_content_at_point(self, page_index, point):
-        page = self.get_page(page_index)
-        if page is None:
+            logger.exception(f"Edit failed: {label}")
+            state = self._undo.pop()
+            self._restore(state)
+            self._set_error(f"{label} yapılamadı: {e}")
             return None
+        self.modified = True
+        return result
+
+    # --------------------------------------------------------------- undo/redo
+    def _snapshot(self, label, page) -> dict:
+        data = self.doc.tobytes(encryption=fitz.PDF_ENCRYPT_KEEP)
+        return {"data": data, "label": label, "page": page, "modified": self.modified}
+
+    def _checkpoint(self, label: str, page: int | None = None):
+        """Stores the current document so that the next change can be undone."""
+        self._undo.append(self._snapshot(label, page))
+        self._redo.clear()
+        while len(self._undo) > 1 and (len(self._undo) > self.MAX_UNDO or
+                                       sum(len(s["data"]) for s in self._undo) > self.MAX_UNDO_BYTES):
+            self._undo.pop(0)
+
+    def _restore(self, state):
+        doc = fitz.open("pdf", state["data"])
+        if doc.needs_pass:
+            doc.authenticate(self._password or "")
+        old, self.doc = self.doc, doc
+        self.annotations = PDFAnnotations(self)
+        self.modified = state["modified"]
+        self._bump()
         try:
-            fitz_point = fitz.Point(point.x(), point.y())
-            for annot in page.annots():
-                if fitz_point in annot.rect:
-                    info = annot.info
-                    return info.get("content") or info.get("title")
-        except Exception as e:
-            logger.error(f"Error getting annotation at point: {e}")
-        return None
+            old.close()
+        except Exception:
+            pass
+
+    def _step(self, source, target):
+        if not self.doc or not source:
+            return None
+        state = source.pop()
+        target.append(self._snapshot(state["label"], state["page"]))
+        self._restore(state)
+        return state
+
+    def undo(self) -> dict | None:
+        """Reverts the last change; returns {'label', 'page'} or None."""
+        return self._step(self._undo, self._redo)
+
+    def redo(self) -> dict | None:
+        return self._step(self._redo, self._undo)
+
+    @property
+    def undo_label(self) -> str:
+        return self._undo[-1]["label"] if self._undo else ""
+
+    @property
+    def redo_label(self) -> str:
+        return self._redo[-1]["label"] if self._redo else ""
+
+    def _clear_history(self):
+        self._undo.clear()
+        self._redo.clear()

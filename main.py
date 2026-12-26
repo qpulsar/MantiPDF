@@ -68,7 +68,7 @@ def setup_logging():
             pass
 
     # Third-party libraries are very chatty
-    for noisy in ("httpx", "httpcore", "urllib3", "openai", "anthropic", "qt_material", "PIL"):
+    for noisy in ("httpx", "httpcore", "urllib3", "openai", "anthropic", "PIL"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
@@ -135,22 +135,6 @@ class MantiApplication(QApplication):
         return super().event(event)
 
 
-def apply_initial_theme(app, theme_name):
-    try:
-        import qt_material
-        from qt_material import apply_stylesheet, set_icons_theme, get_theme
-        theme_file_path = os.path.join(qt_material.__path__[0], 'themes', f"{theme_name}.xml")
-        if not os.path.exists(theme_file_path):
-            theme_name = "dark_teal"
-            theme_file_path = os.path.join(qt_material.__path__[0], 'themes', f"{theme_name}.xml")
-        apply_stylesheet(app, theme=theme_file_path)
-        theme_data = get_theme(theme_name)
-        if theme_data and 'icon_theme' in theme_data:
-            set_icons_theme(theme_data['icon_theme'])
-    except Exception as e:
-        logger.error(f"Could not apply theme {theme_name}: {e}")
-
-
 def main():
     """Main function to run the MantiPDF application."""
     # Consistent organisation/app names -> correct per-OS settings & data paths
@@ -186,9 +170,8 @@ def main():
 
     splash_msg("Başlatılıyor...")
     settings = QSettings("MantiPDF", "Editor")
-    initial_theme = settings.value("theme", "dark_teal") or "dark_teal"
-    splash_msg(f"Tema yükleniyor: {initial_theme}")
-    apply_initial_theme(app, initial_theme)
+    from gui import theme
+    theme.apply(app, settings.value("theme", "system"))
 
     splash_msg("Ana pencere hazırlanıyor...")
     from gui.main_window import MainWindow

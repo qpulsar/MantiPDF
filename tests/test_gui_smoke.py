@@ -1,45 +1,22 @@
 """Headless GUI regression tests for the crash scenarios (merge, delete,
 save, move, stale annotation references)."""
 import fitz
-import pytest
-from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QMessageBox, QListWidgetItem
 
 from conftest import make_pdf, page_labels
 
 
-@pytest.fixture
-def window(qapp, monkeypatch, tmp_path):
-    # Never touch the real keychain / network / modal dialogs in tests
-    from core.security_manager import SecurityManager
-    monkeypatch.setattr(SecurityManager, "get_api_key", staticmethod(lambda p: None))
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
-    for name in ("warning", "critical", "information"):
-        monkeypatch.setattr(QMessageBox, name, lambda *a, **k: QMessageBox.StandardButton.Ok)
-    from PyQt6.QtCore import QSettings
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
-
-    from gui.main_window import MainWindow
-    w = MainWindow(qapp)
-    w.show()
-    yield w
-    w.pdf_handler.modified = False
-    w.close()
-
-
 def click(viewer, button=Qt.MouseButton.LeftButton, pos=None):
-    label = viewer.image_label
-    pos = pos or QPoint(label.width() // 2, label.height() // 2)
-    QTest.mouseClick(label, button, Qt.KeyboardModifier.NoModifier, pos)
+    pos = pos or viewer.canvas.rect().center()
+    QTest.mouseClick(viewer.canvas, button, Qt.KeyboardModifier.NoModifier, pos)
 
 
 def select_first_annot(w):
     v = w.pdf_viewer
-    v.set_annotation_mode("select")
-    v.selected_annot = next(v.current_fitz_page.annots())
-    v.image_label.repaint()
+    v.set_tool("select")
+    v.select(v.specs[0]["xref"])
+    v.canvas.repaint()
 
 
 def add_rect_annot(w, page=0):
@@ -57,9 +34,9 @@ def test_delete_page_with_selected_annotation(window, pdfs):
     select_first_annot(w)
     w.delete_page()                      # annotation's page disappears
     assert w.pdf_handler.page_count == 2
-    assert w.pdf_viewer.selected_annot is None
+    assert w.pdf_viewer.selected is None
     click(w.pdf_viewer)                  # used to crash on stale annot
-    w.pdf_viewer.image_label.repaint()
+    w.pdf_viewer.canvas.repaint()
     QTest.keyClick(w.pdf_viewer, Qt.Key.Key_Delete)
 
 
@@ -70,7 +47,7 @@ def test_save_with_selected_annotation(window, pdfs):
     select_first_annot(w)
     assert w.save_pdf()                  # re-opens the document internally
     click(w.pdf_viewer)
-    w.pdf_viewer.image_label.repaint()
+    w.pdf_viewer.canvas.repaint()
     assert w.pdf_handler.doc is not None and not w.pdf_handler.modified
 
 
@@ -80,13 +57,9 @@ def test_click_square_annotation_in_select_mode(window, pdfs):
     assert w._open_file(pdfs[0])
     add_rect_annot(w, 0)
     v = w.pdf_viewer
-    v.set_annotation_mode("select")
-    rect = v._pdf_rect_to_screen(fitz.Rect(100, 100, 300, 300))
-    click(v, pos=rect.center().toPoint())
-    assert v.selected_annot is not None
-    QTest.mouseMove(v.image_label, rect.center().toPoint() + QPoint(20, 20))
-    QTest.mouseRelease(v.image_label, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-                       rect.center().toPoint() + QPoint(20, 20))
+    p = v.to_screen(100, 200).toPoint()          # on the border
+    click(v, pos=p)
+    assert v.selected_spec()["kind"] == "rect"
 
 
 def test_merge_move_rotate_flow(window, pdfs, tmp_path):
@@ -105,7 +78,7 @@ def test_merge_move_rotate_flow(window, pdfs, tmp_path):
     assert page_labels(w.pdf_handler.doc)[0] == "A0"
     w.rotate_right()
     w.rotate_180()
-    w.zoom_in(); w.zoom_fit(); w.zoom_width()
+    w.act["zoom_in"].trigger(); w.act["fit_page"].trigger(); w.act["fit_width"].trigger()
     out = str(tmp_path / "merged.pdf")
     assert w.pdf_handler.save_document(out)
     with fitz.open(out) as d:
@@ -157,6 +130,5 @@ def test_exception_in_viewer_event_is_contained(window, pdfs, monkeypatch):
     w = window
     assert w._open_file(pdfs[0])
     v = w.pdf_viewer
-    v.set_annotation_mode("select")
-    monkeypatch.setattr(v, "_screen_to_pdf", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(v, "to_pdf", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
     click(v)  # must not abort the process

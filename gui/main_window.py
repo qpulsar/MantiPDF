@@ -1,31 +1,54 @@
-import sys
-import os
+import copy
+import json
 import logging
+import os
 
-import qt_material
-from PyQt6.QtGui import QAction, QIcon, QPainter, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
-from PyQt6.QtWidgets import (QMainWindow, QApplication, QLabel, QMenuBar, QFileDialog, QComboBox, QPushButton,
-                             QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QMessageBox, QInputDialog, QLineEdit)
-from PyQt6.QtCore import Qt, QSettings, QStandardPaths
-from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
-from qt_material import apply_stylesheet, set_icons_theme, get_theme
+from PyQt6.QtCore import QRect, QSettings, QSize, QStandardPaths, Qt, QTimer
+from PyQt6.QtGui import QAction, QActionGroup, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QKeySequence, QPageLayout, QPainter
+from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                             QLabel, QLineEdit, QMainWindow, QMessageBox, QSizePolicy, QSpinBox,
+                             QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from core.pdf_handler import PDFHandler
-from gui.pdf_viewer import PDFViewer
-from gui.thumbnail_view import ThumbnailView
-from gui.toolbar_manager import ToolbarManager
-from gui.svg_utils import get_icon_for_theme
-from gui.properties_bar import PropertiesBar
-from gui.about_dialog import AboutDialog
-from gui.ai_settings_dialog import AISettingsDialog
 from core.ai_handler import AIHandler
-from gui.ai_assistant_dock import AIAssistantDock
-from core.professional_handler import ProfessionalHandler
 from core.form_handler import FormHandler
+from core.pdf_handler import PDFHandler
+from core.professional_handler import ProfessionalHandler
+from gui import theme
+from gui.about_dialog import AboutDialog
+from gui.ai_assistant_dock import AIAssistantDock
+from gui.ai_settings_dialog import AISettingsDialog
+from gui.find_bar import FindBar
+from gui.outline_view import OutlineView
+from gui.pdf_viewer import DEFAULT_STYLES, PDFViewer, kind_of_tool
+from gui.start_page import StartPage
+from gui.style_bar import StyleBar
+from gui.thumbnail_view import ThumbnailView
 
 logger = logging.getLogger("main_window")
 
 PDF_FILTER = "PDF Dosyaları (*.pdf);;Tüm Dosyalar (*)"
+STATE_VERSION = 2          # layout of docks/toolbars; older saved states are ignored
+MAX_RECENT = 8
+
+# id, title, shortcut, hint; None = separator
+TOOLS = [
+    ("select", "Seç", "V", "Nesneyi seçmek için tıklayın, metin seçmek için sürükleyin."),
+    None,
+    ("highlight", "Vurgula", "H", "Vurgulanacak metnin üzerinde sürükleyin."),
+    ("underline", "Altını çiz", "U", "Altı çizilecek metnin üzerinde sürükleyin."),
+    ("strikeout", "Üstünü çiz", "K", "Üstü çizilecek metnin üzerinde sürükleyin."),
+    None,
+    ("note", "Not", "N", "Not eklemek istediğiniz yere tıklayın."),
+    ("text", "Metin kutusu", "T", "Yazmaya başlamak için tıklayın veya bir alan çizin."),
+    None,
+    ("ink", "Serbest çizim", "P", "Çizmek için basılı tutup sürükleyin."),
+    ("line", "Çizgi", "L", "Sürükleyin. Shift: 45° açılara kilitler."),
+    ("arrow", "Ok", "A", "Sürükleyin. Shift: 45° açılara kilitler."),
+    ("rect", "Dikdörtgen", "R", "Sürükleyin. Shift: kare çizer."),
+    ("ellipse", "Elips", "E", "Sürükleyin. Shift: daire çizer."),
+    ("stamp", "Damga", "S", "Damgayı yerleştirmek için tıklayın."),
+]
 
 
 class BusyCursor:
@@ -43,339 +66,549 @@ class MainWindow(QMainWindow):
     """Main application window for MantiPDF Editor."""
 
     def __init__(self, app, parent=None):
-        """Initialize the main window."""
         super().__init__(parent)
         self.app = app
-        self.setWindowTitle("MantiPDF Editor")
-        self.setGeometry(100, 100, 1200, 800) # x, y, width, height
-
+        self.setWindowTitle("MantıPDF")
+        self.setMinimumSize(860, 560)
+        self.resize(1280, 840)
+        self.setUnifiedTitleAndToolBarOnMac(False)
         self.settings = QSettings("MantiPDF", "Editor")
-        self.current_theme = self.settings.value("theme", "dark_teal")
-        # self.apply_theme(self.current_theme) # MOVED: Apply theme after UI is built
-        
-        # Uygulama başlangıcında tema bazlı SVG ikonlarını hazırla
-        self._prepare_themed_icons()
 
-        # Initialize PDF Handler
         self.pdf_handler = PDFHandler()
         self.current_page_index = 0
-
-        # Initialize PDF viewer
-        self.pdf_viewer = PDFViewer(self)
-        self.edit_buttons = {} # Store edit buttons for toggle management
-        
-        # Initialize AI Handler
         self.ai_handler = AIHandler()
         self.prof_handler = ProfessionalHandler(self.ai_handler)
         self.form_handler = FormHandler(self.ai_handler)
-        
-        # Setup central area with Properties Bar
-        self.central_container = QWidget()
-        self.central_layout = QVBoxLayout(self.central_container)
-        self.central_layout.setContentsMargins(0, 0, 0, 0)
-        self.central_layout.setSpacing(0)
-        
-        self.properties_bar = PropertiesBar(self)
-        self.central_layout.addWidget(self.properties_bar)
-        self.central_layout.addWidget(self.pdf_viewer)
-        
-        self.setCentralWidget(self.central_container)
-        
-        # Connect properties bar signals
-        self.properties_bar.properties_changed.connect(self.pdf_viewer.set_properties)
-        self.pdf_viewer.annotation_selected.connect(self.on_annotation_selected)
-        self.pdf_viewer.annotation_deselected.connect(self.on_annotation_deselected)
 
-        # Initialize Thumbnail view
-        self.thumbnail_view = ThumbnailView(self)
-        self.thumbnail_view.itemSelectionChanged.connect(self.on_thumbnail_selected)
-        self.thumbnail_view.page_moved.connect(self.on_page_moved)
-
-        # Create Dock Widget for Thumbnails and reorder buttons
-        self.thumbnail_dock = QDockWidget("Pages", self)
-        self.thumbnail_dock.setObjectName("thumbnail_dock")
-        thumbnail_container = QWidget()
-        thumbnail_layout = QVBoxLayout(thumbnail_container)
-        thumbnail_layout.setContentsMargins(0, 0, 0, 0)
-        thumbnail_layout.setSpacing(5)
-
-        thumbnail_layout.addWidget(self.thumbnail_view)
-
-        # Create reorder buttons
-        reorder_toolbar = QHBoxLayout()
-        icons_dir = os.path.join(os.path.dirname(__file__), 'icons')
-        
-        # Use themed icons
-        self.move_to_top_btn = QPushButton("")
-        self.move_up_btn = QPushButton("")
-        self.move_down_btn = QPushButton("")
-        self.move_to_bottom_btn = QPushButton("")
-        
-        # Initial icons
-        self.move_to_top_btn.setIcon(QIcon(get_icon_for_theme("move-top.svg", self.current_theme, icons_dir)))
-        self.move_up_btn.setIcon(QIcon(get_icon_for_theme("move-up.svg", self.current_theme, icons_dir)))
-        self.move_down_btn.setIcon(QIcon(get_icon_for_theme("move-down.svg", self.current_theme, icons_dir)))
-        self.move_to_bottom_btn.setIcon(QIcon(get_icon_for_theme("move-bottom.svg", self.current_theme, icons_dir)))
-
-        self.move_to_top_btn.setToolTip("Move Page to Top")
-        self.move_up_btn.setToolTip("Move Page Up")
-        self.move_down_btn.setToolTip("Move Page Down")
-        self.move_to_bottom_btn.setToolTip("Move Page to Bottom")
-
-        reorder_toolbar.addWidget(self.move_to_top_btn)
-        reorder_toolbar.addWidget(self.move_up_btn)
-        reorder_toolbar.addWidget(self.move_down_btn)
-        reorder_toolbar.addWidget(self.move_to_bottom_btn)
-
-        thumbnail_layout.addLayout(reorder_toolbar)
-
-        self.thumbnail_dock.setWidget(thumbnail_container)
-        self.thumbnail_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.thumbnail_dock)
-
-        # Connect reorder button signals
-        self.move_to_top_btn.clicked.connect(lambda: self.move_selected_page("top"))
-        self.move_up_btn.clicked.connect(lambda: self.move_selected_page("up"))
-        self.move_down_btn.clicked.connect(lambda: self.move_selected_page("down"))
-        self.move_to_bottom_btn.clicked.connect(lambda: self.move_selected_page("bottom"))
-
-        # Initialize AI Assistant Dock
-        self.ai_assistant_content = AIAssistantDock(self)
-        self.ai_dock = QDockWidget("AI Asistanı", self)
-        self.ai_dock.setObjectName("ai_assistant_dock")
-        self.ai_dock.setWidget(self.ai_assistant_content)
-        self.ai_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ai_dock)
-        self.ai_dock.hide() # Hidden by default
-
-        # Initialize toolbar manager
-        self.toolbar_manager = ToolbarManager(self)
-        
-        # Register thumbnail move buttons to toolbar manager for theme updates
-        self.toolbar_manager.button_icons[self.move_to_top_btn] = "move-top"
-        self.toolbar_manager.button_icons[self.move_up_btn] = "move-up"
-        self.toolbar_manager.button_icons[self.move_down_btn] = "move-down"
-        self.toolbar_manager.button_icons[self.move_to_bottom_btn] = "move-bottom"
-
-        self.create_menu_bar()
-        self.create_toolbars()
-
-        self.create_status_bar()
-
-        # Restore window geometry and state (including toolbars and docks)
-        try:
-            geometry = self.settings.value("geometry")
-            if geometry:
-                self.restoreGeometry(geometry)
-            state = self.settings.value("windowState")
-            if state:
-                self.restoreState(state)
-        except Exception as e:
-            logger.warning(f"Could not restore window state: {e}")
-        
-        # Ensure window is visible on screen
-        geometry = self.geometry()
-        screen = self.screen().availableGeometry()
-        if not screen.intersects(geometry):
-            self.setGeometry(screen.center().x() - 600, screen.center().y() - 400, 1200, 800)
-            # Center on screen
-            frameGm = self.frameGeometry()
-            screen = QApplication.primaryScreen().availableGeometry().center()
-            frameGm.moveCenter(screen)
-            self.move(frameGm.topLeft())
-
-        # Restore zoom level
-        saved_scale = self.settings.value("zoomScale", 1.0) # Default to 100%
-        try:
-            scale_factor = float(saved_scale)
-            # Ensure the page is loaded *before* setting scale if possible,
-            # but we might not have a page yet. set_scale handles this.
-            self.pdf_viewer.set_scale(scale_factor)
-        except (ValueError, TypeError): # Catch TypeError if value isn't convertible
-            logger.warning(f"Warning: Could not restore zoom scale from settings ('{saved_scale}'). Using default.")
-            self.pdf_viewer.set_scale(1.0)
-
-
-        # Initial theme is now applied in main.py BEFORE window creation
-        # self.apply_theme(self.current_theme) # REMOVED
-
-        # Connect overscroll signals for page navigation
-        self.pdf_viewer.overscrollNext.connect(self.next_page)
-        self.pdf_viewer.overscrollPrevious.connect(self.previous_page)
-
-        # Drag-and-drop support
+        self.pdf_viewer = PDFViewer(self)
+        self.style_bar = StyleBar(self)
+        self.find_bar = FindBar(self)
+        self.act: dict[str, QAction] = {}
+        self._create_actions()
+        self._build_central()
+        self._build_docks()
+        self._build_menus()
+        self._build_toolbar()
+        self._build_status_bar()
+        self._connect()
+        self._restore_settings()
         self.setAcceptDrops(True)
-        self._drop_overlay = QLabel(self.central_container)
+        self.refresh_document_views(-1)
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+    def _action(self, key, text, slot, shortcut=None, icon=None, needs_doc=True, checkable=False, tip=None):
+        a = QAction(text, self)
+        a.setMenuRole(QAction.MenuRole.NoRole)       # no guessing from the text on macOS
+        a.setCheckable(checkable)
+        if shortcut:
+            shortcuts = shortcut if isinstance(shortcut, (list, tuple)) else [shortcut]
+            a.setShortcuts([QKeySequence(s) for s in shortcuts])
+            native = a.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+            a.setToolTip(f"{tip or text.rstrip('….')}  ({native})")
+        else:
+            a.setToolTip(tip or text.rstrip("…."))
+        if icon:
+            theme.set_icon(a, icon)
+            a.setIconVisibleInMenu(False)
+
+        def run(*_):
+            # A text being typed or a pending change is written first, so no
+            # command ever works on an outdated document.
+            self.pdf_viewer.flush()
+            slot()
+        a.triggered.connect(run)
+        a.setProperty("needsDoc", needs_doc)
+        self.act[key] = a
+        self.addAction(a)
+        return a
+
+    def _create_actions(self):
+        A, K = self._action, QKeySequence.StandardKey
+        v = self.pdf_viewer
+        A("open", "Aç…", self.open_pdf, "Ctrl+O", "open", needs_doc=False)
+        A("save", "Kaydet", self.save_pdf, "Ctrl+S", "save")
+        A("save_as", "Farklı kaydet…", self.save_pdf_as, "Ctrl+Shift+S")
+        A("print", "Yazdır…", self.print_pdf, "Ctrl+P", "print")
+        A("close", "Belgeyi kapat", self.close_pdf, "Ctrl+W")
+        A("quit", "Çıkış", self.close, "Ctrl+Q", needs_doc=False).setMenuRole(QAction.MenuRole.QuitRole)
+
+        A("undo", "Geri al", self.undo, "Ctrl+Z", "undo")
+        A("redo", "Yinele", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"], "redo")
+        A("copy", "Kopyala", v.copy, QKeySequence(K.Copy))
+        A("paste", "Nesneyi yapıştır", v.paste, QKeySequence(K.Paste))
+        A("duplicate", "Çoğalt", v.duplicate, "Ctrl+D")
+        A("delete", "Nesneyi sil", v.delete_selected, ["Delete", "Backspace"], "trash")
+        A("front", "Öne getir", lambda: v.restack_selected(True), "Ctrl+Shift+]", "front")
+        A("back", "Arkaya gönder", lambda: v.restack_selected(False), "Ctrl+Shift+[", "back")
+        # Escape must not write the text being typed: not wrapped by flush()
+        esc = QAction("Vazgeç", self)
+        esc.setShortcut("Esc")
+        esc.triggered.connect(self._escape)
+        self.addAction(esc)
+
+        A("find", "Bul…", self.open_find, "Ctrl+F", "search", tip="Belgede ara")
+        A("find_next", "Sonrakini bul", lambda: self._find_step(1), "F3")
+        A("find_prev", "Öncekini bul", lambda: self._find_step(-1), "Shift+F3")
+
+        A("zoom_in", "Yakınlaştır", v.zoom_in, ["Ctrl++", "Ctrl+="], "zoom-in")
+        A("zoom_out", "Uzaklaştır", v.zoom_out, "Ctrl+-", "zoom-out")
+        A("zoom_100", "Gerçek boyut", lambda: v.set_scale(1.0), "Ctrl+1")
+        A("fit_width", "Genişliğe sığdır", lambda: v.set_fit("width"), "Ctrl+2", "fit-width", checkable=True)
+        A("fit_page", "Sayfayı sığdır", lambda: v.set_fit("page"), "Ctrl+0", "fit-page", checkable=True)
+
+        A("first", "İlk sayfa", self.first_page, "Home")
+        A("prev", "Önceki sayfa", self.previous_page, "PgUp", "prev")
+        A("next", "Sonraki sayfa", self.next_page, "PgDown", "next")
+        A("last", "Son sayfa", self.last_page, "End")
+        A("goto", "Sayfaya git…", self._focus_page_box, "Ctrl+G")
+        A("rot_left", "Sola döndür", self.rotate_left, "Ctrl+Shift+L", "rotate-left")
+        A("rot_right", "Sağa döndür", self.rotate_right, "Ctrl+Shift+R", "rotate-right")
+        A("rot_180", "180° döndür", self.rotate_180)
+        A("page_add", "Boş sayfa ekle", self.add_page, "Ctrl+Shift+N", "page-add")
+        A("page_del", "Sayfayı sil", self.delete_page, "Ctrl+Shift+D", "trash")
+        A("page_top", "En başa taşı", lambda: self.move_selected_page("top"))
+        A("page_up", "Yukarı taşı", lambda: self.move_selected_page("up"), "Ctrl+Shift+Up", "up")
+        A("page_down", "Aşağı taşı", lambda: self.move_selected_page("down"), "Ctrl+Shift+Down", "down")
+        A("page_bottom", "En sona taşı", lambda: self.move_selected_page("bottom"))
+
+        A("merge", "PDF ekle (birleştir)…", self.merge_pdf, icon="merge")
+        A("merge_folder", "Klasördeki PDF'leri birleştir…", self.merge_pdfs_in_folder, needs_doc=False)
+        A("split", "PDF'i böl…", self.split_pdf, icon="split")
+
+        A("ai_panel", "Yapay zekâ paneli", self.toggle_ai_assistant, "Ctrl+Shift+A", "ai", needs_doc=False, checkable=True)
+        A("ai_summary", "Belgeyi özetle", self.ai_summarize_doc)
+        A("ai_contract", "Sözleşme analizi", self.ai_analyze_contract)
+        A("ai_invoice", "Fatura verisi çıkar", self.ai_extract_invoice)
+        A("ai_form", "Form doldurma önerileri", self.ai_form_assistant)
+        A("ai_diff", "Başka bir belgeyle karşılaştır…", self.ai_compare_docs)
+        A("ai_read", "Okunabilirlik analizi", self.ai_analyze_readability)
+        A("ai_settings", "Yapay zekâ ayarları…", self.show_ai_settings, needs_doc=False)
+        A("about", "MantıPDF hakkında", self.show_about_dialog, needs_doc=False).setMenuRole(QAction.MenuRole.AboutRole)
+
+        self.tool_group = QActionGroup(self)
+        self.hints = {}
+        for item in TOOLS:
+            if item:
+                name, title, key, hint = item
+                self.hints[name] = hint
+                a = A(f"tool_{name}", title, lambda n=name: self.pdf_viewer.set_tool(n), key, name, checkable=True)
+                self.tool_group.addAction(a)
+        self.act["tool_select"].setChecked(True)
+        keep = QAction("Çizimden sonra aracı açık tut", self, checkable=True)
+        keep.toggled.connect(lambda on: setattr(self.pdf_viewer, "keep_tool", on))
+        self.act["keep_tool"] = keep
+
+    def _button(self, key, tooltip_only=True):
+        b = QToolButton()
+        b.setDefaultAction(self.act[key])
+        b.setIconSize(QSize(20, 20))
+        b.setAutoRaise(True)
+        if not tooltip_only:
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        return b
+
+    def _build_central(self):
+        self.stack = QStackedWidget()
+        self.start_page = StartPage()
+        self.stack.addWidget(self.start_page)
+
+        editor = QWidget()
+        outer = QHBoxLayout(editor)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        rail = QFrame(objectName="toolRail")
+        col = QVBoxLayout(rail)
+        col.setContentsMargins(6, 8, 6, 8)
+        col.setSpacing(2)
+        for item in TOOLS:
+            if item is None:
+                line = QFrame(objectName="railLine")
+                line.setFixedHeight(1)
+                col.addSpacing(4)
+                col.addWidget(line)
+                col.addSpacing(4)
+            else:
+                col.addWidget(self._button(f"tool_{item[0]}"))
+        col.addStretch(1)
+        outer.addWidget(rail)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        right.addWidget(self.style_bar)
+        right.addWidget(self.find_bar)
+        right.addWidget(self.pdf_viewer, 1)
+        outer.addLayout(right, 1)
+        self.stack.addWidget(editor)
+        self.setCentralWidget(self.stack)
+
+        self._drop_overlay = QLabel(self.stack, objectName="dropOverlay")
         self._drop_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._drop_overlay.setWordWrap(True)
         self._drop_overlay.hide()
 
-        self.pdf_viewer.clear_display()
+    def _dock(self, title, name, widget, area):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setWidget(widget)
+        dock.setTitleBarWidget(QWidget())            # own header inside the panel
+        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        self.addDockWidget(area, dock)
+        return dock
 
-    def create_menu_bar(self):
-        """Create the application's menu bar."""
-        menu_bar = QMenuBar(self)
-        self.setMenuBar(menu_bar) # Set menu bar early
+    def _build_docks(self):
+        self.thumbnail_view = ThumbnailView(self)
+        panel = QWidget(objectName="panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        header = QFrame(objectName="panelHeader")
+        header.setFixedHeight(44)
+        head = QHBoxLayout(header)
+        head.setContentsMargins(6, 0, 6, 0)
+        head.setSpacing(2)
+        self.outline_view = OutlineView()
+        self.panel_stack = QStackedWidget()
+        self.panel_stack.addWidget(self.thumbnail_view)
+        self.panel_stack.addWidget(self.outline_view)
+        self.panel_tabs = []
+        for i, text in enumerate(("Sayfalar", "İçindekiler")):
+            tab = QToolButton(text=text, checkable=True, objectName="panelTab")
+            tab.clicked.connect(lambda _, n=i: self._show_panel_tab(n))
+            head.addWidget(tab)
+            self.panel_tabs.append(tab)
+        head.addStretch(1)
+        lay.addWidget(header)
+        lay.addWidget(self.panel_stack, 1)
+        footer = QFrame(objectName="panelFooter")
+        foot = QHBoxLayout(footer)
+        foot.setContentsMargins(6, 4, 6, 4)
+        foot.setSpacing(0)
+        for key in ("page_up", "page_down", "rot_left", "rot_right", "page_add", "page_del"):
+            foot.addWidget(self._button(key))
+        lay.addWidget(footer)
+        self.panel_footer = footer
+        self._show_panel_tab(0)
+        panel.setMinimumWidth(200)
+        self.thumbnail_dock = self._dock("Sayfalar", "pages_dock", panel, Qt.DockWidgetArea.LeftDockWidgetArea)
 
-        # --- File Menu ---
-        file_menu = menu_bar.addMenu("File")
-        self.add_menu_action(file_menu, "Open PDF", self.open_pdf, "Ctrl+O", "open")
-        self.add_menu_action(file_menu, "Save PDF", self.save_pdf, "Ctrl+S", "file-save")
-        self.add_menu_action(file_menu, "Save As...", self.save_pdf_as, "Ctrl+Shift+S", "file-save-as")
-        self.add_menu_action(file_menu, "Print", self.print_pdf, "Ctrl+P", "print")
-        file_menu.addSeparator()
-        self.add_menu_action(file_menu, "Close Document", self.close_pdf, "Ctrl+W")
-        self.add_menu_action(file_menu, "Quit", self.close, "Ctrl+Q")
+        self.ai_assistant_content = AIAssistantDock(self)
+        self.ai_assistant_content.setMinimumWidth(300)
+        self.ai_dock = self._dock("Yapay zekâ", "ai_dock", self.ai_assistant_content,
+                                  Qt.DockWidgetArea.RightDockWidgetArea)
+        self.ai_dock.hide()
+        self.resizeDocks([self.thumbnail_dock], [210], Qt.Orientation.Horizontal)
 
-        # --- Edit Menu ---
-        edit_menu = menu_bar.addMenu("Edit")
-        self.add_menu_action(edit_menu, "Select", lambda checked=False, m="select": self._activate_tool(m), shortcut="V", icon_name="tool-select")
-        edit_menu.addSeparator()
-        self.add_menu_action(edit_menu, "Add Note", lambda checked=False, m="note": self._activate_tool(m), icon_name="edit-add-note")
-        self.add_menu_action(edit_menu, "Add Text", lambda checked=False, m="text": self._activate_tool(m), icon_name="edit-add-text")
-        self.add_menu_action(edit_menu, "Add Line", lambda checked=False, m="line": self._activate_tool(m), icon_name="edit-add-line")
-        self.add_menu_action(edit_menu, "Highlight", lambda checked=False, m="highlight": self._activate_tool(m), icon_name="edit-highlight")
-        self.add_menu_action(edit_menu, "Add Circle", lambda checked=False, m="circle": self._activate_tool(m), icon_name="edit-add-circle")
-        self.add_menu_action(edit_menu, "Add Stamp", lambda checked=False, m="stamp": self._activate_tool(m), icon_name="edit-add-stamp")
+        self._action("sidebar", "Sayfa paneli", self._sync_page_panel, "Ctrl+T", "sidebar", checkable=True)
+        self.act["sidebar"].setChecked(True)
+        self.ai_dock.visibilityChanged.connect(lambda _: self.act["ai_panel"].setChecked(not self.ai_dock.isHidden()))
 
-        # --- View Menu ---
-        view_menu = menu_bar.addMenu("View")
-        self.add_menu_action(view_menu, "Zoom In", self.zoom_in, "Ctrl++", "zoom-in")
-        self.add_menu_action(view_menu, "Zoom Out", self.zoom_out, "Ctrl+-", "zoom-out")
-        self.add_menu_action(view_menu, "Zoom Fit", self.zoom_fit, icon_name="zoom-fit")
-        self.add_menu_action(view_menu, "Zoom Width", self.zoom_width, icon_name="zoom-width")
-        view_menu.addSeparator()
-        toggle_thumbs_action = self.thumbnail_dock.toggleViewAction()
-        toggle_thumbs_action.setText("Toggle Page Thumbnails")
-        toggle_thumbs_action.setShortcut("Ctrl+T")
-        view_menu.addAction(toggle_thumbs_action)
+    def _show_panel_tab(self, index):
+        self.panel_stack.setCurrentIndex(index)
+        self.panel_footer.setVisible(index == 0)
+        for i, tab in enumerate(self.panel_tabs):
+            tab.setChecked(i == index)
 
-        # --- Page Menu ---
-        page_menu = menu_bar.addMenu("Page")
-        self.add_menu_action(page_menu, "First Page", self.first_page, "Home", "go-first-page")
-        self.add_menu_action(page_menu, "Previous Page", self.previous_page, "PgUp", "go-previous")
-        self.add_menu_action(page_menu, "Next Page", self.next_page, "PgDown", "go-next")
-        self.add_menu_action(page_menu, "Last Page", self.last_page, "End", "go-last-page")
-        page_menu.addSeparator()
-        self.add_menu_action(page_menu, "Rotate Left", self.rotate_left, "Ctrl+Shift+L", "page-rotate-left")
-        self.add_menu_action(page_menu, "Rotate Right", self.rotate_right, "Ctrl+Shift+R", "page-rotate-right")
-        self.add_menu_action(page_menu, "Rotate 180", self.rotate_180, icon_name="page-rotate-180")
-        page_menu.addSeparator()
-        self.add_menu_action(page_menu, "Add Blank Page", self.add_page, "Ctrl+Shift+N", "page-add")
-        self.add_menu_action(page_menu, "Delete Current Page", self.delete_page, "Ctrl+Shift+D", "page-delete")
+    def _sync_page_panel(self):
+        """The page panel is only useful while a document is open."""
+        self.thumbnail_dock.setVisible(self.act["sidebar"].isChecked() and bool(self.pdf_handler.doc))
 
-        # --- Tools Menu ---
-        tools_menu = menu_bar.addMenu("Tools")
-        self.add_menu_action(tools_menu, "Merge PDF...", self.merge_pdf, icon_name="tool-merge")
-        self.add_menu_action(tools_menu, "Merge PDF in Folder...", self.merge_pdfs_in_folder)
-        self.add_menu_action(tools_menu, "Split PDF...", self.split_pdf, icon_name="tool-split")
+    def _build_menus(self):
+        bar = self.menuBar()
 
-        # --- AI Menu ---
-        ai_menu = menu_bar.addMenu("AI")
-        self.add_menu_action(ai_menu, "AI Ayarları...", self.show_ai_settings, icon_name="settings")
-        ai_menu.addSeparator()
-        self.add_menu_action(ai_menu, "Belgeyi Özetle", self.ai_summarize_doc, icon_name="edit-add-note")
-        self.add_menu_action(ai_menu, "AI Sohbet...", self.toggle_ai_assistant, icon_name="help-about")
-        
-        # --- Professional AI Menu ---
-        prof_menu = menu_bar.addMenu("Profesyonel")
-        self.add_menu_action(prof_menu, "Sözleşme Analizi", self.ai_analyze_contract, icon_name="file-save")
-        self.add_menu_action(prof_menu, "Fatura Veri Çıkarımı", self.ai_extract_invoice, icon_name="tool-split")
-        self.add_menu_action(prof_menu, "Form Doldurma Asistanı", self.ai_form_assistant, icon_name="edit-copy")
+        def menu(title, keys, parent=bar):
+            m = parent.addMenu(title)
+            for key in keys.split():
+                m.addSeparator() if key == "|" else m.addAction(self.act[key])
+            return m
+        file_menu = menu("Dosya", "open")
+        self.recent_menu = file_menu.addMenu("Son açılanlar")
+        for key in "| save save_as print | merge merge_folder split | close quit".split():
+            file_menu.addSeparator() if key == "|" else file_menu.addAction(self.act[key])
+        menu("Düzen", "undo redo | copy paste duplicate delete | front back | find find_next find_prev")
+        tools = menu("Araçlar", " ".join(f"tool_{t[0]}" if t else "|" for t in TOOLS))
+        tools.addSeparator()
+        tools.addAction(self.act["keep_tool"])
+        view = menu("Görünüm", "zoom_in zoom_out zoom_100 fit_width fit_page | sidebar ai_panel |")
+        looks = view.addMenu("Tema")
+        self.theme_group = QActionGroup(self)
+        for text, value in (("Sistemle aynı", "system"), ("Açık", "light"), ("Koyu", "dark")):
+            a = looks.addAction(text, lambda m=value: self.apply_theme(m))
+            a.setCheckable(True)
+            a.setData(value)
+            self.theme_group.addAction(a)
+        menu("Sayfa", "prev next first last goto | page_add page_del | rot_left rot_right rot_180 | "
+                      "page_top page_up page_down page_bottom")
+        menu("Yapay Zekâ", "ai_panel | ai_summary ai_read ai_diff | ai_contract ai_invoice ai_form | ai_settings")
+        menu("Yardım", "about")
 
-        # --- Analysis AI Menu ---
-        analysis_menu = menu_bar.addMenu("Analiz")
-        self.add_menu_action(analysis_menu, "Belge Karşılaştır (AI Diff)", self.ai_compare_docs, icon_name="tool-merge")
-        self.add_menu_action(analysis_menu, "Okunabilirlik Analizi", self.ai_analyze_readability)
+    def _build_toolbar(self):
+        bar = self.addToolBar("Ana araç çubuğu")
+        bar.setObjectName("main_toolbar")
+        bar.setMovable(False)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        bar.setIconSize(QSize(20, 20))
 
-        # --- Help Menu ---
-        help_menu = menu_bar.addMenu("Help")
-        self.add_menu_action(help_menu, "Hakkında...", self.show_about_dialog, icon_name="help-about")
+        def add(keys):
+            for key in keys.split():
+                bar.addSeparator() if key == "|" else bar.addAction(self.act[key])
 
-    def add_menu_action(self, menu, text, slot, shortcut=None, icon_name=None):
-        """Helper to add an action to a menu."""
-        action = QAction(text, self)
-        if icon_name:
-            icons_dir = os.path.join(os.path.dirname(__file__), 'icons')
-            icon_path = get_icon_for_theme(f"{icon_name}.svg", self.current_theme, icons_dir)
-            action.setIcon(QIcon(icon_path))
-        action.triggered.connect(slot)
-        if shortcut:
-            action.setShortcut(shortcut)
-        menu.addAction(action)
-        return action
+        def spacer():
+            w = QWidget()
+            w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            bar.addWidget(w)
+        add("sidebar | open save print | undo redo")
+        spacer()
+        add("prev")
+        self.page_box = QSpinBox()
+        self.page_box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.page_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_box.setFixedWidth(52)
+        self.page_box.setKeyboardTracking(False)
+        self.page_box.setToolTip("Sayfa numarası")
+        self.page_total = QLabel()
+        bar.addWidget(self.page_box)
+        bar.addWidget(self.page_total)
+        add("next | zoom_out")
+        self.zoom_box = QComboBox()
+        self.zoom_box.setEditable(True)
+        self.zoom_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.zoom_box.setCompleter(None)
+        self.zoom_box.setFixedWidth(92)
+        self.zoom_box.setToolTip("Yakınlaştırma")
+        self.zoom_box.addItems([f"%{z}" for z in (50, 75, 100, 125, 150, 200, 300, 400)])
+        bar.addWidget(self.zoom_box)
+        add("zoom_in fit_width fit_page")
+        spacer()
+        add("find merge split |")
+        self.theme_btn = QToolButton(toolTip="Açık / koyu tema")
+        theme.set_icon(self.theme_btn, "theme")
+        self.theme_btn.clicked.connect(lambda: self.apply_theme("light" if theme.is_dark() else "dark"))
+        bar.addWidget(self.theme_btn)
+        add("ai_panel")
 
-    def create_toolbars(self):
-        # File toolbar
-        file_toolbar = self.toolbar_manager.create_toolbar("File")
-        self.toolbar_manager.add_button(file_toolbar, "Open", "open", self.open_pdf)
-        self.toolbar_manager.add_button(file_toolbar, "Save", "file-save", self.save_pdf)
-        self.toolbar_manager.add_button(file_toolbar, "Save As", "file-save-as", self.save_pdf_as)
-        self.toolbar_manager.add_button(file_toolbar, "Print", "print", self.print_pdf)
+    def _build_status_bar(self):
+        self.status_bar = self.statusBar()
+        self.status_bar.setSizeGripEnabled(False)
+        self.info_label = QLabel()
+        self.status_bar.addPermanentWidget(self.info_label)
 
-        # Print toolbar
-        # print_toolbar = self.toolbar_manager.create_toolbar("Print")
+    def _connect(self):
+        v = self.pdf_viewer
+        self.start_page.open_clicked.connect(self.open_pdf)
+        self.start_page.file_clicked.connect(self._open_file)
+        self.style_bar.style_changed.connect(v.apply_style)
+        self.style_bar.text_action.connect(self._on_text_action)
+        v.selection_changed.connect(self._update_context)
+        v.tool_changed.connect(self._on_tool_changed)
+        v.page_edited.connect(self._on_page_edited)
+        v.zoom_changed.connect(self._on_zoom_changed)
+        v.message.connect(lambda m: self.status_bar.showMessage(m, 6000))
+        v.ai_requested.connect(self.ai_action_on_selection)
+        v.overscrollNext.connect(self.next_page)
+        v.overscrollPrevious.connect(lambda: self.previous_page(at_bottom=True))
+        self.find_bar.hit_selected.connect(self._show_hit)
+        self.find_bar.results_changed.connect(self._mark_hits)
+        self.find_bar.closed.connect(v.setFocus)
+        self.outline_view.page_requested.connect(self.display_page)
+        self.thumbnail_view.itemSelectionChanged.connect(self.on_thumbnail_selected)
+        self.thumbnail_view.page_moved.connect(self.on_page_moved)
+        self.page_box.valueChanged.connect(lambda n: self.pdf_handler.doc and self.display_page(n - 1))
+        self.page_box.editingFinished.connect(self._leave_box)
+        self.zoom_box.lineEdit().editingFinished.connect(self._on_zoom_typed)
+        self.zoom_box.activated.connect(lambda _: self._on_zoom_typed())
+        self.app.styleHints().colorSchemeChanged.connect(
+            lambda _: theme.mode() == "system" and self.apply_theme("system"))
 
-        # Page toolbar
-        page_toolbar = self.toolbar_manager.create_toolbar("Page")
-        self.toolbar_manager.add_button(page_toolbar, "Add Page", "page-add", self.add_page)
-        self.toolbar_manager.add_button(page_toolbar, "Delete Page", "page-delete", self.delete_page)
-        self.toolbar_manager.add_button(page_toolbar, "Rotate Left", "page-rotate-left", self.rotate_left)
-        self.toolbar_manager.add_button(page_toolbar, "Rotate Right", "page-rotate-right", self.rotate_right)
-        self.toolbar_manager.add_button(page_toolbar, "Rotate 180", "page-rotate-180", self.rotate_180)
+    def _restore_settings(self):
+        s = self.settings
+        try:
+            if s.value("geometry"):
+                self.restoreGeometry(s.value("geometry"))
+            if s.value("windowStateV2"):
+                self.restoreState(s.value("windowStateV2"), STATE_VERSION)
+        except Exception as e:
+            logger.warning(f"Could not restore window state: {e}")
+        if not any(scr.availableGeometry().intersects(self.frameGeometry()) for scr in QApplication.screens()):
+            self.move(QApplication.primaryScreen().availableGeometry().topLeft())
+        try:
+            saved = json.loads(s.value("toolStyles") or "{}")
+            for tool, style in saved.items():
+                if tool in self.pdf_viewer.styles:
+                    self.pdf_viewer.styles[tool].update(
+                        {k: tuple(v) if isinstance(v, list) else v for k, v in style.items() if k in DEFAULT_STYLES[tool]})
+        except (ValueError, TypeError, AttributeError) as e:
+            logger.warning(f"Could not restore tool styles: {e}")
+            self.pdf_viewer.styles = copy.deepcopy(DEFAULT_STYLES)
+        self.act["sidebar"].setChecked(s.value("pagePanel", "true") in (True, "true"))
+        self.act["keep_tool"].setChecked(s.value("keepTool", "false") in (True, "true"))
+        mode = s.value("zoomMode", "width")
+        self.pdf_viewer.fit_mode = mode if mode in ("width", "page") else None
+        try:
+            self.pdf_viewer.current_scale = min(10.0, max(0.1, float(s.value("zoomScale", 1.0))))
+        except (TypeError, ValueError):
+            pass
+        mode = theme.normalize_mode(s.value("theme"))
+        for a in self.theme_group.actions():
+            a.setChecked(a.data() == mode)
+        self._update_recent()
 
-        # View toolbar
-        view_toolbar = self.toolbar_manager.create_toolbar("View")
-        zoom_in_button = self.toolbar_manager.add_button(view_toolbar, "Zoom In", "zoom-in", self.zoom_in)
-        zoom_out_button = self.toolbar_manager.add_button(view_toolbar, "Zoom Out", "zoom-out", self.zoom_out)
-        self.toolbar_manager.add_button(view_toolbar, "Zoom Fit", "zoom-fit", self.zoom_fit)
-        self.toolbar_manager.add_button(view_toolbar, "Zoom Width", "zoom-width", self.zoom_width)
-        
-        # Navigation toolbar - Sayfa gezinme kontrolleri için ayrı bir toolbar
-        navigation_toolbar = self.toolbar_manager.create_toolbar("Navigation")
-        first_page_button = self.toolbar_manager.add_button(navigation_toolbar, "First Page", "go-first-page", self.first_page)
-        previous_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Previous Page", "go-previous", self.previous_page)
+    # ------------------------------------------------------------------
+    # Keeping the controls in sync
+    # ------------------------------------------------------------------
+    def _update_context(self):
+        """Style bar and edit actions follow the selection / active tool."""
+        v = self.pdf_viewer
+        spec = v._editing["spec"] if v._editing else v.selected_spec()
+        if spec:
+            self.style_bar.show_style(spec["kind"], spec)
+        elif v.text_selection:
+            self.style_bar.show_text_selection()
+        elif v.tool != "select":
+            self.style_bar.show_style(kind_of_tool(v.tool), v.styles[v.tool])
+        else:
+            self.style_bar.show_idle()
+        self._update_actions()
 
-        # Add page number display/input
-        self.page_label = QLabel("Page: 0 / 0")
-        self.toolbar_manager.add_widget(navigation_toolbar, self.page_label)
-        # Consider adding a QSpinBox or QLineEdit for direct page input later
+    def _update_actions(self):
+        doc = bool(self.pdf_handler.doc)
+        for a in self.act.values():
+            if a.property("needsDoc"):
+                a.setEnabled(doc)
+        if not doc:
+            return
+        v, n, i = self.pdf_viewer, self.pdf_handler.page_count, self.current_page_index
+        spec = v.selected_spec()
+        for key in ("delete", "front", "back"):
+            self.act[key].setEnabled(bool(spec))
+        self.act["duplicate"].setEnabled(bool(spec))
+        self.act["copy"].setEnabled(bool(spec or v.text_selection))
+        self.act["paste"].setEnabled(bool(v.clipboard))
+        for key in ("prev", "first", "page_up", "page_top"):
+            self.act[key].setEnabled(i > 0)
+        for key in ("next", "last", "page_down", "page_bottom"):
+            self.act[key].setEnabled(i < n - 1)
+        self.act["page_del"].setEnabled(n > 1)
+        for key, word, label in (("undo", "Geri al", self.pdf_handler.undo_label),
+                                 ("redo", "Yinele", self.pdf_handler.redo_label)):
+            # Unsaved typing also counts as something to undo
+            self.act[key].setEnabled(bool(label) or (key == "undo" and v._preview is not None))
+            self.act[key].setText(f"{word}: {label}" if label else word)
+            native = self.act[key].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+            self.act[key].setToolTip(f"{self.act[key].text()}  ({native})")
 
+    def _on_tool_changed(self, tool):
+        self.act[f"tool_{tool}"].setChecked(True)
+        self.status_bar.showMessage(self.hints[tool])
+        self._update_context()
 
-        next_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Next Page", "go-next", self.next_page)
-        last_page_button = self.toolbar_manager.add_button(navigation_toolbar, "Last Page", "go-last-page", self.last_page)
+    def _on_page_edited(self, page):
+        self.thumbnail_view.invalidate(page)
+        self.update_status_bar()
+        self._update_actions()
 
+    def _on_zoom_changed(self):
+        v = self.pdf_viewer
+        self.zoom_box.setEditText(f"%{round(v.current_scale * 100)}")
+        self.act["fit_width"].setChecked(v.fit_mode == "width")
+        self.act["fit_page"].setChecked(v.fit_mode == "page")
 
-        # Theme selection
-        theme_combo = QComboBox()
-        themes = [
-            "dark_amber", "dark_blue", "dark_cyan", "dark_lightgreen", "dark_medical",
-            "dark_pink", "dark_purple", "dark_red", "dark_teal", "dark_yellow",
-            "light_amber", "light_blue_500", "light_blue", "light_cyan_500", "light_cyan",
-            "light_lightgreen_500", "light_lightgreen", "light_orange", "light_pink_500",
-            "light_pink", "light_purple_500", "light_purple", "light_red_500", "light_red",
-            "light_teal_500", "light_teal", "light_yellow"
-        ]
-        theme_combo.addItems(themes)
-        theme_combo.setCurrentText(self.current_theme)
-        theme_combo.currentTextChanged.connect(self.apply_theme)
-        self.toolbar_manager.add_widget(view_toolbar, theme_combo)
+    def _on_zoom_typed(self):
+        digits = "".join(ch for ch in self.zoom_box.currentText() if ch.isdigit())
+        if digits and int(digits) != round(self.pdf_viewer.current_scale * 100):
+            self.pdf_viewer.set_scale(int(digits) / 100)
+        self._on_zoom_changed()
+        self._leave_box()
 
-        # Edit toolbar
-        edit_toolbar = self.toolbar_manager.create_toolbar("Edit")
-        self.edit_buttons["select"] = self.toolbar_manager.add_button(edit_toolbar, "Select", "tool-select", self.select_tool, checkable=True)
-        self.toolbar_manager.add_separator(edit_toolbar)
-        self.edit_buttons["note"] = self.toolbar_manager.add_button(edit_toolbar, "Add Note", "edit-add-note", self.add_note, checkable=True)
-        self.edit_buttons["text"] = self.toolbar_manager.add_button(edit_toolbar, "Add Text", "edit-add-text", self.add_text, checkable=True)
-        self.edit_buttons["line"] = self.toolbar_manager.add_button(edit_toolbar, "Add Line", "edit-add-line", self.add_line, checkable=True)
-        self.edit_buttons["highlight"] = self.toolbar_manager.add_button(edit_toolbar, "Highlight", "edit-highlight", self.highlight, checkable=True)
-        self.edit_buttons["circle"] = self.toolbar_manager.add_button(edit_toolbar, "Add Circle", "edit-add-circle", self.add_circle, checkable=True)
-        self.edit_buttons["stamp"] = self.toolbar_manager.add_button(edit_toolbar, "Add Stamp", "edit-add-stamp", self.add_stamp, checkable=True)
-        
-        self.toolbar_manager.add_separator(edit_toolbar)
-        self.toolbar_manager.add_button(edit_toolbar, "Merge PDF", "tool-merge", self.merge_pdf)
-        self.toolbar_manager.add_button(edit_toolbar, "Split PDF", "tool-split", self.split_pdf)
+    def _leave_box(self):
+        """Gives the keyboard back to the page after typing a number."""
+        if QApplication.focusWidget() in (self.page_box, self.zoom_box, self.zoom_box.lineEdit()):
+            self.pdf_viewer.setFocus()
+
+    def _focus_page_box(self):
+        self.page_box.setFocus()
+        self.page_box.selectAll()
+
+    def _on_text_action(self, action):
+        v = self.pdf_viewer
+        if action == "copy":
+            v.copy()
+        elif action in ("highlight", "underline", "strikeout"):
+            v.mark_text(action)
+        else:
+            self.ai_action_on_selection(action, v.selected_text())
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+    def open_find(self):
+        text = self.pdf_viewer.selected_text()
+        self.find_bar.open_bar(self.current_page_index, text if "\n" not in text and len(text) < 100 else "")
+
+    def _find_step(self, direction):
+        if self.find_bar.isHidden():
+            self.open_find()
+        else:
+            self.find_bar.step(direction)
+
+    def _mark_hits(self, scroll=False):
+        page, current = self.current_page_index, self.find_bar.current
+        self.pdf_viewer.set_search_hits(self.find_bar.hits.get(page, []),
+                                        current[1] if current and current[0] == page else -1, scroll)
+
+    def _show_hit(self, page, _index):
+        if page != self.current_page_index:
+            self.display_page(page)
+        self._mark_hits(scroll=True)
+
+    def _escape(self):
+        v = self.pdf_viewer
+        busy = v._editing or v._action or v.tool != "select" or v.selected is not None or v.text_selection
+        in_bar = QApplication.focusWidget() is self.find_bar.input
+        if not self.find_bar.isHidden() and (in_bar or not busy):
+            self.find_bar.close_bar()
+        else:
+            v.cancel()
+
+    def undo(self):
+        self._history(self.pdf_handler.undo, "Geri alındı")
+
+    def redo(self):
+        self._history(self.pdf_handler.redo, "Yinelendi")
+
+    def _history(self, step, text):
+        state = step()
+        if state is None:
+            return
+        page = self.current_page_index if state["page"] is None else state["page"]
+        same = page == self.current_page_index and self.thumbnail_view.count() == self.pdf_handler.page_count
+        bar = self.pdf_viewer.verticalScrollBar().value()
+        self.refresh_document_views(page)
+        if same:
+            self.pdf_viewer.verticalScrollBar().setValue(bar)
+        self.status_bar.showMessage(f"{text}: {state['label']}", 5000)
+
+    # ------------------------------------------------------------------
+    # Recent files
+    # ------------------------------------------------------------------
+    def _recent(self):
+        value = self.settings.value("recentFiles") or []
+        return [value] if isinstance(value, str) else list(value)
+
+    def _add_recent(self, path):
+        path = os.path.abspath(path)
+        self.settings.setValue("recentFiles", ([path] + [p for p in self._recent() if p != path])[:MAX_RECENT])
+        self._update_recent()
+
+    def _update_recent(self):
+        files = [p for p in self._recent() if os.path.isfile(p)]
+        self.recent_menu.clear()
+        for p in files:
+            a = self.recent_menu.addAction(os.path.basename(p), lambda f=p: self._open_file(f))
+            a.setToolTip(p)
+        self.recent_menu.setEnabled(bool(files))
+        self.start_page.set_recent(files)
 
     # ------------------------------------------------------------------
     # Document lifecycle helpers
@@ -393,12 +626,14 @@ class MainWindow(QMainWindow):
             pass
 
     def _update_window_title(self):
-        if self.pdf_handler.doc:
-            name = self.pdf_handler.filepath or self.pdf_handler.display_name or "Adsız"
-            star = " *" if self.pdf_handler.modified else ""
-            self.setWindowTitle(f"MantiPDF Editor - {name}{star}")
+        h = self.pdf_handler
+        if h.doc:
+            name = os.path.basename(h.filepath) if h.filepath else (h.display_name or "Adsız")
+            self.setWindowTitle(f"{name}[*] — MantıPDF")
         else:
-            self.setWindowTitle("MantiPDF Editor")
+            self.setWindowTitle("MantıPDF[*]")
+        self.setWindowModified(bool(h.doc and h.modified))
+        self.setWindowFilePath(h.filepath or "")
 
     def refresh_document_views(self, page_index=None, rebuild_thumbnails=True):
         """Single place that brings every view in sync with the document.
@@ -417,11 +652,24 @@ class MainWindow(QMainWindow):
                 self.thumbnail_view.update_thumbnails(self.pdf_handler)
             else:
                 self.thumbnail_view.clear_thumbnails()
+            try:
+                toc = self.pdf_handler.doc.get_toc() if self.pdf_handler.doc else []
+            except Exception as e:
+                logger.warning(f"Table of contents unreadable: {e}")
+                toc = []
+            self.outline_view.set_toc(toc)
         self.display_page(page_index)
+        if rebuild_thumbnails:
+            if self.pdf_handler.doc:
+                self.find_bar.document_changed(self.pdf_handler)
+            else:
+                self.find_bar.pdf_handler = None
+                self.find_bar.close_bar()
         self._update_window_title()
 
     def _maybe_save_changes(self) -> bool:
         """Asks to save unsaved changes. Returns False if the user cancelled."""
+        self.pdf_viewer.flush()
         if not self.pdf_handler.doc or not self.pdf_handler.modified:
             return True
         reply = QMessageBox.question(
@@ -456,6 +704,8 @@ class MainWindow(QMainWindow):
             self.refresh_document_views(rebuild_thumbnails=False)
             return False
         self._remember_dir(filepath)
+        self._add_recent(filepath)
+        self.pdf_viewer.set_tool("select")
         self.current_page_index = 0
         self.ai_handler.reset_context()
         self.refresh_document_views(0)
@@ -489,6 +739,7 @@ class MainWindow(QMainWindow):
 
     def save_pdf(self):
         """Saves the document to its current file (Save As if it has none)."""
+        self.pdf_viewer.flush()
         if not self.pdf_handler.doc:
             self.status_bar.showMessage("Kaydedilecek belge yok.")
             return False
@@ -508,6 +759,7 @@ class MainWindow(QMainWindow):
 
     def save_pdf_as(self):
         """Saves the PDF file with a new name."""
+        self.pdf_viewer.flush()
         if not self.pdf_handler.doc:
             self.status_bar.showMessage("Kaydedilecek belge yok.")
             return False
@@ -528,35 +780,44 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Kaydetme Hatası", self.pdf_handler.last_error or f"Belge kaydedilemedi: {filepath}")
         return ok
 
-    def display_page(self, page_index):
+    def display_page(self, page_index, at_bottom=False):
         """Displays the page at the given index."""
         if self.pdf_handler.doc and 0 <= page_index < self.pdf_handler.page_count:
-            self.pdf_viewer.display_page(self.pdf_handler, page_index)
+            self.stack.setCurrentIndex(1)
+            self.pdf_viewer.display_page(self.pdf_handler, page_index, at_bottom)
             self.current_page_index = page_index
             self.thumbnail_view.select_page(page_index)
         else:
             self.pdf_viewer.clear_display()
             self.current_page_index = -1 if not self.pdf_handler.doc else 0
             self.thumbnail_view.select_page(-1)
+            self.stack.setCurrentIndex(0)
+        self._sync_page_panel()
+        self.find_bar.set_page(self.current_page_index)
+        self._mark_hits()
+        self.outline_view.show_page(self.current_page_index)
         self.update_status_bar()
+        self._update_context()
 
     def update_status_bar(self):
-        """Updates the status bar with the current page number and modified status."""
-        if self.pdf_handler.doc:
-            page_num_text = f"Sayfa {self.current_page_index + 1} / {self.pdf_handler.page_count}"
-            modified_text = " *" if self.pdf_handler.modified else ""
-            name = self.pdf_handler.filepath or self.pdf_handler.display_name or "Adsız"
-            self.status_bar.showMessage(f"{page_num_text}{modified_text} | {name}")
-            self.page_label.setText(page_num_text)
+        """Page number, page size and file name."""
+        h = self.pdf_handler
+        n = h.page_count if h.doc else 0
+        self.page_box.blockSignals(True)
+        self.page_box.setRange(1 if n else 0, n)
+        self.page_box.setValue(self.current_page_index + 1 if n else 0)
+        self.page_box.blockSignals(False)
+        self.page_box.setEnabled(n > 0)
+        self.zoom_box.setEnabled(n > 0)
+        self.page_total.setText(f" / {n} ")
+        self._on_zoom_changed()
+        if n:
+            w, ht = self.pdf_viewer.page_size
+            state = "Kaydedilmedi" if h.modified else "Kaydedildi"
+            self.info_label.setText(f"{w / 72 * 25.4:.0f} × {ht / 72 * 25.4:.0f} mm    {state}")
         else:
-            self.status_bar.showMessage("PDF yüklenmedi")
-            self.page_label.setText("Sayfa: 0 / 0")
+            self.info_label.setText("")
         self._update_window_title()
-
-    def update_thumbnails(self):
-        """Updates the thumbnail view with pages from the current document."""
-        self.thumbnail_view.update_thumbnails(self.pdf_handler)
-        self.thumbnail_view.select_page(self.current_page_index)
 
     def on_thumbnail_selected(self):
         """Slot connected to thumbnail selection changes."""
@@ -568,6 +829,7 @@ class MainWindow(QMainWindow):
 
     def on_page_moved(self, from_index, to_index):
         """Handles the reordering of pages from the thumbnail view."""
+        self.pdf_viewer.flush()
         if self.pdf_handler.move_page(from_index, to_index):
             self.current_page_index = to_index
         elif self.pdf_handler.last_error:
@@ -586,10 +848,10 @@ class MainWindow(QMainWindow):
         if to_index is not None and 0 <= to_index < page_count and from_index != to_index:
             self.on_page_moved(from_index, to_index)
 
-    def previous_page(self):
+    def previous_page(self, at_bottom=False):
         """Displays the previous page."""
         if self.pdf_handler.doc and self.current_page_index > 0:
-            self.display_page(self.current_page_index - 1)
+            self.display_page(self.current_page_index - 1, at_bottom)
 
     def next_page(self):
         """Displays the next page."""
@@ -614,33 +876,22 @@ class MainWindow(QMainWindow):
             
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         dialog = QPrintDialog(printer, self)
-        dialog.setWindowTitle("Print Document")
+        dialog.setWindowTitle("Yazdır")
         
         # Set default print range to all pages
         dialog.setOption(QPrintDialog.PrintDialogOption.PrintToFile, True)
         dialog.setOption(QPrintDialog.PrintDialogOption.PrintSelection, False)
+        dialog.setOption(QPrintDialog.PrintDialogOption.PrintPageRange, True)
+        dialog.setMinMax(1, self.pdf_handler.page_count)
         
         if dialog.exec() == QPrintDialog.DialogCode.Accepted:
             # User clicked print
             try:
                 # Get selected page range
-                print_range = dialog.printRange()
-                from_page = dialog.fromPage()
-                to_page = dialog.toPage()
-                
-                # Adjust for 0-based indexing in PDF handler vs 1-based in dialog
-                if from_page > 0:
-                    from_page -= 1
-                if to_page > 0:
-                    to_page -= 1
-                else:
-                    to_page = self.pdf_handler.page_count - 1
-                
-                # If no specific range is selected, print all pages
-                if print_range == QPrintDialog.PrintRange.AllPages:
-                    from_page = 0
-                    to_page = self.pdf_handler.page_count - 1
-                
+                from_page, to_page = 0, self.pdf_handler.page_count - 1
+                if dialog.printRange() == QPrintDialog.PrintRange.PageRange:
+                    from_page = max(0, dialog.fromPage() - 1)
+                    to_page = min(to_page, dialog.toPage() - 1)
                 # Print the document
                 self._print_document(printer, from_page, to_page)
                 self.status_bar.showMessage(f"Yazdırıldı: Sayfa {from_page+1} - {to_page+1}")
@@ -653,34 +904,26 @@ class MainWindow(QMainWindow):
     def _print_document(self, printer, from_page, to_page):
         """Handles the actual printing of the document."""
         painter = QPainter()
-        if painter.begin(printer):
-            try:
-                for i in range(from_page, to_page + 1):
-                    if i > from_page:
-                        printer.newPage()
-                    
-                    # Get the page as a pixmap
-                    pixmap = self.pdf_handler.get_page_pixmap(i, scale=2.0)  # Higher resolution for printing
-                    if pixmap:
-                        # Calculate scaling to fit the page to the printer
-                        printer_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-                        pixmap_size = pixmap.size()
-                        
-                        # Scale pixmap to fit printer page while maintaining aspect ratio
-                        scale_factor = min(printer_rect.width() / pixmap_size.width(),
-                                          printer_rect.height() / pixmap_size.height())
-                        
-                        target_width = int(pixmap_size.width() * scale_factor)
-                        target_height = int(pixmap_size.height() * scale_factor)
-                        
-                        # Center the pixmap on the page
-                        x = (printer_rect.width() - target_width) // 2
-                        y = (printer_rect.height() - target_height) // 2
-                        
-                        # Draw the pixmap on the printer
-                        painter.drawPixmap(x, y, target_width, target_height, pixmap)
-            finally:
-                painter.end()
+        dpi = min(300, max(150, printer.resolution()))
+        for i in range(from_page, to_page + 1):
+            # Orientation follows each page
+            page = self.pdf_handler.get_page(i)
+            landscape = page is not None and page.rect.width > page.rect.height
+            printer.setPageOrientation(QPageLayout.Orientation.Landscape if landscape
+                                       else QPageLayout.Orientation.Portrait)
+            if i == from_page:
+                if not painter.begin(printer):
+                    raise RuntimeError("Yazıcı başlatılamadı.")
+            else:
+                printer.newPage()
+            pixmap = self.pdf_handler.get_page_pixmap(i, scale=dpi / 72)
+            if pixmap is None:
+                continue
+            area = printer.pageRect(QPrinter.Unit.DevicePixel).toRect()
+            size = pixmap.size().scaled(area.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            painter.drawPixmap(QRect((area.width() - size.width()) // 2, (area.height() - size.height()) // 2,
+                                     size.width(), size.height()), pixmap)
+        painter.end()
 
     def add_page(self):
         """Adds a new blank page after the current page."""
@@ -735,17 +978,13 @@ class MainWindow(QMainWindow):
             return
         if self.pdf_handler.rotate_page(idx, angle):
             self.display_page(idx)
-            # Only the affected thumbnail needs to be re-rendered
-            item = self.thumbnail_view.item(idx)
-            pix = self.pdf_handler.get_page_pixmap(idx, scale=ThumbnailView.THUMB_SCALE,
-                                                   dpr=self.thumbnail_view.devicePixelRatioF())
-            if item is not None and pix is not None:
-                item.setIcon(QIcon(pix))
+            self.thumbnail_view.invalidate(idx)
         else:
             QMessageBox.warning(self, "Hata", self.pdf_handler.last_error or "Sayfa döndürülemedi.")
 
     def _merge_files(self, paths):
         """Appends files to the open document and refreshes the UI once."""
+        self.pdf_viewer.flush()
         if not paths:
             return
         with BusyCursor():
@@ -810,79 +1049,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "PDF Bölme Başarısız",
                                 self.pdf_handler.last_error or "PDF dosyası bölünürken bir hata oluştu.")
 
-    # --- Zoom methods --- (Forward to PDFViewer)
-    def zoom_in(self):
-        self.pdf_viewer.zoom_in()
-
-    def zoom_out(self):
-        self.pdf_viewer.zoom_out()
-
-    def zoom_fit(self):
-        self.pdf_viewer.zoom_fit()
-
-    def zoom_width(self):
-        self.pdf_viewer.zoom_width()
-
-    # --- Theme handling ---
-    def _prepare_themed_icons(self):
-        """Ensures themed SVG icons exist (only the current theme at startup: fast)."""
-        try:
-            from gui.svg_utils import create_themed_icons
-            icons_dir = os.path.join(os.path.dirname(__file__), 'icons')
-            create_themed_icons(icons_dir, themes=[self.current_theme])
-        except Exception as e:
-            logger.error(f"Tema bazlı SVG ikonları hazırlanırken hata oluştu: {e}")
-
-    # _update_toolbar_icons metodu kaldırıldı ve toolbar_manager.py'deki update_button_icons metodu kullanılıyor
-    
-    def apply_theme(self, theme_name):
-        """Applies the selected qt-material theme and updates SVG icons."""
-        try:
-            # Construct full path to the theme file
-            qt_material_path = qt_material.__path__[0]
-            theme_file_path = os.path.join(qt_material_path, 'themes', f"{theme_name}.xml")
-
-            if os.path.exists(theme_file_path):
-                apply_stylesheet(self.app, theme=theme_file_path) # Pass full path
-            else:
-                logger.error(f"ERROR: Theme file not found at {theme_file_path}")
-                return # Don't proceed if file not found
-
-            # Tema verilerini al ve ikon temasını ayarla
-            try:
-                theme_data = get_theme(theme_name)
-                if theme_data and 'icon_theme' in theme_data:
-                    set_icons_theme(theme_data['icon_theme'])
-            except Exception as theme_error:
-                logger.warning(f"Error getting theme data: {theme_error}")
-
-            # Bu tema için renklendirilmiş SVG ikonları yoksa oluştur
-            from gui.svg_utils import create_themed_icons
-            create_themed_icons(os.path.join(os.path.dirname(__file__), 'icons'), themes=[theme_name])
-
-            # Tema ayarlarını kaydet
-            self.current_theme = theme_name
-            self.settings.setValue("theme", theme_name)
-            
-            # Toolbar butonlarının ikonlarını güncelle
-            self.toolbar_manager.update_button_icons(theme_name)
-            
-            # Arayüzü yenile
-            self.style().unpolish(self)
-            self.style().polish(self) 
-            
-        except Exception as e:
-            logger.error(f"ERROR applying theme {theme_name}: {e}")
-
-    def on_annotation_selected(self, annot_type, props):
-        """Update properties bar when an annotation is selected."""
-        self.properties_bar.set_current_properties(props)
-        self.properties_bar.configure_for_type(annot_type)
-    
-    def on_annotation_deselected(self):
-        """Reset properties bar when selection is cleared."""
-        # Keep the bar visible but reset to select mode (minimal controls)
-        self.properties_bar.configure_for_type("select")
+    def apply_theme(self, mode):
+        """Applies 'light', 'dark' or 'system' and remembers the choice."""
+        theme.apply(self.app, mode)
+        theme.refresh_icons(self)
+        for a in self.theme_group.actions():
+            a.setChecked(a.data() == theme.mode())
+        self.settings.setValue("theme", theme.mode())
+        self.pdf_viewer.canvas.update()
 
     def show_about_dialog(self):
         """Shows the About dialog."""
@@ -910,7 +1084,7 @@ class MainWindow(QMainWindow):
 
     def toggle_ai_assistant(self):
         """Shows or hides the AI Assistant dock widget."""
-        if self.ai_dock.isVisible():
+        if not self.ai_dock.isHidden():
             self.ai_dock.hide()
         else:
             self.show_ai_dock()
@@ -1030,104 +1204,6 @@ class MainWindow(QMainWindow):
         self.ai_assistant_content.add_message("Okunabilirlik analizi yapılıyor...", "ai")
         self.ai_handler.generate_response_async(prompt, use_context=False)
 
-    # --- Edit Toolbar Actions ---
-    def select_tool(self):
-        """Enable selection mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["select"].isChecked():
-                self.pdf_viewer.set_annotation_mode("select")
-                self.status_bar.showMessage("Değiştirmek veya silmek için bir nesne seçin.")
-                self._update_edit_buttons("select")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def add_note(self):
-        """Enable note adding mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["note"].isChecked():
-                self.pdf_viewer.set_annotation_mode("note")
-                self.status_bar.showMessage("Not eklemek için tıklayın.")
-                self._update_edit_buttons("note")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def add_text(self):
-        """Enable text adding mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["text"].isChecked():
-                self.pdf_viewer.set_annotation_mode("text")
-                self.status_bar.showMessage("Metin eklemek için tıklayıp sürükleyin veya tıklayın.")
-                self._update_edit_buttons("text")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def add_line(self):
-        """Enable line adding mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["line"].isChecked():
-                self.pdf_viewer.set_annotation_mode("line")
-                self.status_bar.showMessage("Çizgi eklemek için tıklayıp sürükleyin.")
-                self._update_edit_buttons("line")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def highlight(self):
-        """Enable highlight mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["highlight"].isChecked():
-                self.pdf_viewer.set_annotation_mode("highlight")
-                self.status_bar.showMessage("Vurgulamak için metni seçin.")
-                self._update_edit_buttons("highlight")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def add_circle(self):
-        """Enable circle adding mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["circle"].isChecked():
-                self.pdf_viewer.set_annotation_mode("circle")
-                self.status_bar.showMessage("Çember eklemek için tıklayıp sürükleyin.")
-                self._update_edit_buttons("circle")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def add_stamp(self):
-        """Enable stamp adding mode."""
-        if self._check_doc_open():
-            if self.edit_buttons["stamp"].isChecked():
-                self.pdf_viewer.set_annotation_mode("stamp")
-                self.status_bar.showMessage("Damga (ONAYLANDI) eklemek için tıklayın.")
-                self._update_edit_buttons("stamp")
-            else:
-                self.pdf_viewer.set_annotation_mode(None)
-                self.status_bar.showMessage("Seçim iptal edildi.")
-
-    def _activate_tool(self, mode):
-        """Menu entry point for annotation tools: toggles the toolbar button."""
-        button = self.edit_buttons.get(mode)
-        if button is not None:
-            button.click()
-
-    def _update_edit_buttons(self, active_mode):
-        """Update the checked state of edit buttons based on the active mode."""
-        self.properties_bar.configure_for_type(active_mode)
-        
-        # Load tool-specific properties into the properties bar
-        if active_mode and active_mode != "select" and active_mode in self.pdf_viewer.tool_properties:
-            self.properties_bar.set_current_properties(self.pdf_viewer.tool_properties[active_mode])
-        
-        for mode, button in self.edit_buttons.items():
-            if mode != active_mode:
-                button.blockSignals(True)
-                button.setChecked(False)
-                button.blockSignals(False)
-
     def _check_doc_open(self):
         """Helper to check if a document is open."""
         if not self.pdf_handler or not self.pdf_handler.doc:
@@ -1140,7 +1216,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not self._drop_overlay.isHidden():
-            self._drop_overlay.setGeometry(self.central_container.rect())
+            self._drop_overlay.setGeometry(self.stack.rect().adjusted(12, 12, -12, -12))
 
     # --- Drag and Drop ---
     def dragEnterEvent(self, event: QDragEnterEvent):
@@ -1173,7 +1249,6 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
         # Handle after the drop event returns: modal dialogs inside a drop
         # handler block the OS drag source (notably on macOS / Windows).
-        from PyQt6.QtCore import QTimer
         QTimer.singleShot(0, lambda: self._handle_dropped_files(pdf_paths))
 
     def _show_drop_overlay(self, file_count: int):
@@ -1182,15 +1257,7 @@ class MainWindow(QMainWindow):
         else:
             text = f"{file_count} PDF dosyası\n\nBırakın: Aç"
         self._drop_overlay.setText(text)
-        self._drop_overlay.setStyleSheet(
-            "background-color: rgba(0, 0, 0, 160);"
-            "color: white;"
-            "font-size: 20px;"
-            "border: 3px dashed rgba(255,255,255,180);"
-            "border-radius: 12px;"
-            "padding: 20px;"
-        )
-        self._drop_overlay.setGeometry(self.central_container.rect())
+        self._drop_overlay.setGeometry(self.stack.rect().adjusted(12, 12, -12, -12))
         self._drop_overlay.show()
         self._drop_overlay.raise_()
 
@@ -1230,23 +1297,14 @@ class MainWindow(QMainWindow):
             return
         try:
             self.settings.setValue("geometry", self.saveGeometry())
-            self.settings.setValue("windowState", self.saveState())
+            self.settings.setValue("windowStateV2", self.saveState(STATE_VERSION))
             self.settings.setValue("zoomScale", self.pdf_viewer.current_scale)
-            self.settings.setValue("theme", self.current_theme)
+            self.settings.setValue("zoomMode", self.pdf_viewer.fit_mode or "")
+            self.settings.setValue("toolStyles", json.dumps(self.pdf_viewer.styles))
+            self.settings.setValue("pagePanel", self.act["sidebar"].isChecked())
+            self.settings.setValue("keepTool", self.pdf_viewer.keep_tool)
         except Exception as e:
             logger.warning(f"Could not save settings: {e}")
         self.pdf_viewer.clear_display()
         self.pdf_handler.close_document()
         super().closeEvent(event)
-
-    def create_status_bar(self):
-        """Creates the status bar."""
-        self.status_bar = self.statusBar()
-        self.status_bar.showMessage("Ready")
-
-# Example usage for testing this window directly (optional)
-if __name__ == '__main__':
-    app = QApplication(sys.argv)
-    window = MainWindow(app)
-    window.show()
-    sys.exit(app.exec())

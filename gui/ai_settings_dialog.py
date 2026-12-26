@@ -5,7 +5,6 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from core.security_manager import SecurityManager
-from gui.svg_utils import get_icon_for_theme
 
 class AISettingsDialog(QDialog):
     """Dialog for configuring AI providers and API keys."""

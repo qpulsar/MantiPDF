@@ -18,7 +18,6 @@ a = Analysis(
     hiddenimports=[
         'PyQt6.QtSvg',
         'PyQt6.QtPrintSupport',
-        'qt_material',
         'fitz',
         'PIL',
     ],

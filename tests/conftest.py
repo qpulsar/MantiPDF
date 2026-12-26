@@ -35,3 +35,26 @@ def qapp():
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+@pytest.fixture
+def window(qapp, monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QMessageBox
+    # Never touch the real keychain / network / modal dialogs in tests
+    from core.security_manager import SecurityManager
+    monkeypatch.setattr(SecurityManager, "get_api_key", staticmethod(lambda p: None))
+    from core.ai_handler import AIHandler
+    monkeypatch.setattr(AIHandler, "generate_response_async", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    for name in ("warning", "critical", "information"):
+        monkeypatch.setattr(QMessageBox, name, lambda *a, **k: QMessageBox.StandardButton.Ok)
+    from PyQt6.QtCore import QSettings
+    import gui.main_window as mw
+    ini = str(tmp_path / "settings.ini")        # never the user's own settings
+    monkeypatch.setattr(mw, "QSettings", lambda *a: QSettings(ini, QSettings.Format.IniFormat))
+    monkeypatch.setattr(mw.MainWindow, "_index_for_ai", lambda self: None)
+    w = mw.MainWindow(qapp)
+    w.show()
+    yield w
+    w.pdf_handler.modified = False
+    w.close()

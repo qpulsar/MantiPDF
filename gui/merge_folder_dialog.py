@@ -69,6 +69,7 @@ class MergeFolderDialog(QDialog):
         btns_layout = QHBoxLayout()
         self.ok_btn = QPushButton("Birleştir")
         self.ok_btn.clicked.connect(self._accept_if_valid)
+        self.ok_btn.setDefault(True)
         self.ok_btn.setEnabled(False)
         cancel_btn = QPushButton("İptal")
         cancel_btn.clicked.connect(self.reject)

@@ -36,11 +36,26 @@
 - [x] `llama-cpp-python` derleyici gerektirdiği için `requirements-local-ai.txt`'ye taşındı (CI kurulumu kırılmasın); AI paketleri tembel import ediliyor.
 - [x] `tests/` altında pytest testleri ve CI'da (3 platform) ekransız test adımı.
 
-### Sonraki adımlar
-- [ ] Geri al / Yinele (undo/redo) – özellikle sayfa silme için.
-- [ ] Büyük belgelerde küçük resimlerin tembel (görünür olanlar) üretilmesi.
-- [ ] Sayfa ekleme/silme sonrası AI dizininin artımlı güncellenmesi.
-- [ ] Arayüz metinlerinin tek dilde (TR/EN) toplanması ve çeviri altyapısı (Qt Linguist).
+## 🎨 Arayüz ve Çizim Araçları (Aralık 2026)
+- [x] Yeni arayüz: tek araç çubuğu, araç şeridi, özellik çubuğu, başlangıç ekranı, açık/koyu/sistem teması. `qt-material` bağımlılığı kaldırıldı.
+- [x] Çizim motoru yeniden yazıldı: Türkçe karakterler, taşımada kaybolan ok uçları, boyutlandırmada sıfırlanan yazı biçimi, kalın çizgide kayan şekiller, döndürülmüş sayfalarda yanlış yerleşen notlar.
+- [x] Metni izleyen vurgulama; yeni araçlar: altını/üstünü çizme, serbest çizim, ok, dikdörtgen, hazır ve özel damgalar.
+- [x] Geri al / Yinele (nesneler, sayfa işlemleri, birleştirme).
+- [x] Küçük resimlerin yalnızca görünenlerinin üretilmesi.
+- [x] Parolalı belge kaydedilince korumanın kalkması; yazdırma hatası ve sayfa yönü.
+
+### Sonraki adımlar (öneri sırasıyla)
+- [x] Belgede metin arama (`Ctrl+F`) ve yer imleri (içindekiler) paneli
+- [ ] Sürekli kaydırmalı sayfa görünümü
+- [ ] Form alanlarını doldurma
+- [ ] İmza ve görsel ekleme
+- [ ] Kalıcı karartma (redaction)
+- [ ] OCR (Tesseract kurulumu gerekir)
+- [ ] Çoklu sayfa seçimi (toplu silme, döndürme, dışa aktarma)
+- [ ] Parola koyma/kaldırma, dosya boyutu küçültme, filigran ve sayfa numarası
+- [ ] Sayfa ekleme/silme sonrası AI dizininin artımlı güncellenmesi
+- [ ] Çeviri altyapısı (Qt Linguist)
+- [ ] Artık kullanılmayan `gui/icons/` klasörünün ve derleme betiklerindeki kaydının silinmesi
 
 ---
 

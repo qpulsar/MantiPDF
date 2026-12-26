@@ -1,6 +1,5 @@
 # --- Core (required) ---
 PyQt6>=6.5.0
-qt-material>=2.14
 PyMuPDF>=1.24.0
 Pillow>=9.0.0
 keyring>=24.0.0

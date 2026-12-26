@@ -27,13 +27,15 @@ Kısaca: **MANTI** 🥟
 - **PDF Bölme:** Dosyaları sayfa sayfa veya belirli aralıklarla (`1-3,5,7-10`) bölün.
 - **Sayfa Yönetimi:** Sayfaları döndürün (Sola, Sağa, 180°), boş sayfa ekleyin (komşu sayfa boyutunda) veya onaylı olarak silin.
 - **Sayfa Sıralama:** Küçük resimleri sürükleyerek veya Yukarı/Aşağı/En Üst/En Alt butonlarıyla sıralayın.
-- **Parolalı PDF:** Şifreli belgeler açılırken parola sorulur.
+- **Parolalı PDF:** Şifreli belgeler açılırken parola sorulur; kaydedince parola koruması kalır.
 
 ### 🖋️ Not Alma & Çizim
-- **Yapışkan Not** ve **Metin Kutusu** (font, renk, boyut seçimi).
-- **Şekiller:** Çizgi (ok uçlu), Daire/Elips.
-- **Vurgulama** ve **Damga** ("ONAYLANDI").
-- **Seçim Aracı:** Nesneleri taşıyın, köşelerinden boyutlandırın, sağ tık menüsüyle düzenleyin, `Delete`/`⌫` ile silin.
+- **Metin işaretleme:** Vurgulama, altını çizme, üstünü çizme; işaret metnin satırlarını izler. Taranmış sayfalarda alan işaretlenir.
+- **Metin kutusu ve not:** Doğrudan sayfanın üzerinde yazılır; çok satır ve Türkçe karakter desteği, yazı tipi, boyut, renk, hizalama.
+- **Çizim:** Serbest çizim, çizgi, ok, dikdörtgen, elips. `Shift` ile 45° açı, kare ve daire.
+- **Damga:** Hazır damgalar (ONAYLANDI, TASLAK, GİZLİ…) veya kendi metniniz.
+- **Düzenleme:** Taşıma, boyutlandırma, çizgi uçlarını sürükleme, renk/kalınlık/opaklık, çoğaltma, öne/arkaya alma, çift tıklayarak metni düzenleme.
+- **Geri al / Yinele:** Çizimler, sayfa işlemleri ve birleştirme dahil (en fazla 50 adım).
 
 ### 🤖 Yapay Zekâ (isteğe bağlı)
 - OpenAI, Anthropic, Google Gemini, Kimi ve **gömülü yerel model** (llama.cpp) desteği; sağlayıcılar arası otomatik yedekleme.
@@ -42,9 +44,11 @@ Kısaca: **MANTI** 🥟
 - Tüm AI istekleri **arka planda** çalışır; arayüz donmaz. API anahtarları işletim sisteminin anahtar zincirinde (Keychain / Credential Manager / Secret Service) saklanır.
 
 ### 🎨 Tasarım & Arayüz
-- 27 adet **qt-material** teması (koyu/açık), temaya göre renklenen ikonlar.
-- Retina/HiDPI ekranlarda keskin sayfa görüntüleme.
-- Yakınlaştırma, sayfaya/genişliğe sığdırma; sayfa sonunda kaydırarak sonraki sayfaya geçiş.
+- Tek araç çubuğu, solda araçlar, seçime göre değişen özellik çubuğu; açık, koyu ve sistemle uyumlu tema.
+- **Belgede arama:** Türkçe büyük/küçük harf duyarsız (`şeker` = `ŞEKER`), satır sonunda bölünen ifadeleri de bulur.
+- **İçindekiler paneli:** PDF yer imlerinden bölümlere gitme.
+- Son açılan dosyalar, sayfa numarasına gitme, `Ctrl`+tekerlek veya iki parmakla yakınlaştırma, genişliğe/sayfaya sığdırma.
+- Retina/HiDPI ekranlarda ve yüksek yakınlaştırmada keskin görüntü; büyük belgelerde yalnızca görünen küçük resimler üretilir.
 
 ### 🧱 Kararlılık
 - Kaydetme **atomik**tir: belge önce geçici dosyaya yazılır, sonra yerine taşınır. Hata olsa bile orijinal dosya bozulmaz.
@@ -134,8 +138,17 @@ macOS'ta `Ctrl` yerine `⌘` kullanılır.
 | Sayfa gezinme | `Home` `PgUp` `PgDown` `End` |
 | Döndür (sol/sağ) | `Ctrl+Shift+L` / `Ctrl+Shift+R` |
 | Boş sayfa ekle / Sayfa sil | `Ctrl+Shift+N` / `Ctrl+Shift+D` |
-| Küçük resim paneli | `Ctrl+T` |
-| Seçim aracı | `V` |
+| Sayfa paneli | `Ctrl+T` |
+| Geri al / Yinele | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Kopyala / Yapıştır / Çoğalt | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` |
+| Genişliğe / sayfaya sığdır, %100 | `Ctrl+2` / `Ctrl+0` / `Ctrl+1` |
+| Sayfaya git | `Ctrl+G` |
+| Bul / Sonraki / Önceki | `Ctrl+F` / `F3` / `Shift+F3` |
+| Seç, Vurgula, Altını çiz, Üstünü çiz | `V` `H` `U` `K` |
+| Not, Metin, Serbest çizim | `N` `T` `P` |
+| Çizgi, Ok, Dikdörtgen, Elips, Damga | `L` `A` `R` `E` `S` |
+| Seçili nesneyi kaydır / sil | Ok tuşları (`Shift`: 10 pt) / `Delete` |
+| Yazmayı bitir / Vazgeç | `Ctrl+Enter` / `Esc` |
 
 ### 🪵 Log ve Hata Kayıtları
 Sorun bildirirken aşağıdaki klasördeki `mantipdf.log` ve `crash.log` dosyalarını ekleyin:
@@ -159,6 +172,9 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests
 
 - `tests/test_pdf_handler.py` – açma/kaydetme/birleştirme/bölme/sayfa taşıma, parolalı ve bozuk dosyalar, render bellek güvenliği.
 - `tests/test_gui_smoke.py` – geçmişte çökmeye yol açan senaryolar (seçili nesne varken sayfa silme/kaydetme, birleştirme sonrası sıralama, klasör diyaloğu sıralama vb.).
+- `tests/test_annotations.py` – çizim motoru: konum, biçim, döndürülmüş sayfa, geri alma, parola koruması.
+- `tests/test_search_outline.py` – arama ve içindekiler paneli.
+- `tests/test_editing_gui.py` – bütün araçlar gerçek fare/klavye olaylarıyla, yazdırma ve temalar.
 
 ---
 
@@ -168,7 +184,8 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests
 main.py                    Giriş noktası: loglama, global hata yakalayıcı, tema, splash
 core/
   pdf_handler.py           PDF işlemleri (PyMuPDF) – tek iş parçacığında kullanılmalı
-  pdf_annotations.py       Not/şekil/vurgu ekleme
+  pdf_annotations.py       Nesneleri okuma/yazma (düz sözlükler, PyMuPDF nesnesi tutulmaz)
+  pdf_search.py            Türkçe uyumlu metin arama
   worker.py                Engelleyici işleri (AI/ağ) arka planda çalıştırma
   ai_handler.py            AI sağlayıcıları, yedekleme, asenkron istekler
   pdf_indexer.py           RAG dizinleme (FAISS, tembel import)
@@ -177,13 +194,18 @@ core/
   professional_handler.py, form_handler.py, structuring_handler.py
 gui/
   main_window.py           Ana pencere, menüler, belge yaşam döngüsü
-  pdf_viewer.py            Sayfa görüntüleme ve not etkileşimi
+  pdf_viewer.py            Sayfa görüntüleme, çizim araçları, nesne ve metin seçimi
+  style_bar.py             Araca/seçime göre değişen özellik çubuğu
+  theme.py                 Renkler, stil ve çizgi ikonlar (koddan üretilir)
+  find_bar.py              Arama çubuğu
+  outline_view.py          İçindekiler paneli
+  start_page.py            Belge açık değilken görünen başlangıç ekranı
   thumbnail_view.py        Küçük resimler ve sürükle-bırak sıralama
-  ...                      Diyaloglar, araç çubukları, ikonlar
+  ...                      Diyaloglar, yapay zekâ paneli
 tests/                     pytest testleri
 ```
 
-> **Geliştirici notu:** PyMuPDF iş parçacığı güvenli değildir. Belgeden metin/görsel her zaman ana (GUI) iş parçacığında alınmalı, yalnızca saf veri arka plana gönderilmelidir. Yapısal değişikliklerden (silme, taşıma, birleştirme, kaydetme) sonra `MainWindow.refresh_document_views()` çağrılarak eski `Page`/`Annot` referansları bırakılmalıdır.
+> **Geliştirici notu:** PyMuPDF iş parçacığı güvenli değildir. Belgeden metin/görsel her zaman ana (GUI) iş parçacığında alınmalı, yalnızca saf veri arka plana gönderilmelidir. Yapısal değişikliklerden (silme, taşıma, birleştirme, kaydetme) sonra `MainWindow.refresh_document_views()` çağrılarak eski `Page`/`Annot` referansları bırakılmalıdır. Belgeyi değiştiren her yeni işlem `PDFHandler.edit()` üzerinden yapılmalıdır; geri alma adımı böyle oluşur.
 
 ---
 
@@ -194,7 +216,6 @@ Bu proje aşağıdaki teknolojiler kullanılarak geliştirilmiştir:
 - **Python 3.10+** (macOS, Windows, Linux)
 - **PyQt6:** Güçlü ve modern GUI çerçevesi.
 - **PyMuPDF (fitz):** PDF işleme ve render motoru.
-- **qt-material:** Materyal tasarım temaları için.
 - **keyring:** API anahtarlarının güvenli saklanması.
 - **LangChain + FAISS, OpenAI / Anthropic / Gemini SDK'ları, llama-cpp-python:** AI özellikleri (isteğe bağlı).
 - **PyInstaller + GitHub Actions:** Üç platform için otomatik paketleme (`.dmg`, `.exe` kurulum, `.AppImage`).

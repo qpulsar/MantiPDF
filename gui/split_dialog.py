@@ -87,6 +87,7 @@ class SplitDialog(QDialog):
         button_layout = QHBoxLayout()
         self.split_button = QPushButton("Böl")
         self.split_button.clicked.connect(self.accept)
+        self.split_button.setDefault(True)
         self.split_button.setEnabled(False)  # Disabled until output dir is selected
         
         cancel_button = QPushButton("İptal")
