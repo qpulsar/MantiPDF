@@ -41,6 +41,7 @@ Kısaca: **MANTI** 🥟
 - OpenAI, Anthropic, Google Gemini, Kimi ve **gömülü yerel model** (llama.cpp) desteği; sağlayıcılar arası otomatik yedekleme.
 - Belge özetleme, PDF ile sohbet (RAG), seçili metni açıklama/çevirme/yeniden yazma.
 - Sözleşme analizi, fatura veri çıkarımı, form doldurma önerileri, zaman çizelgesi, belge karşılaştırma, okunabilirlik analizi.
+- **Gizlilik:** Belge açmak anahtar zincirini okumaz ve hiçbir yere metin göndermez. Metin, yalnızca siz soru sorduğunuzda veya bir AI işlemi başlattığınızda gönderilir. Yerel model seçiliyken metin bilgisayarınızdan çıkmaz; model çalışmazsa buluta geçilmez.
 - Tüm AI istekleri **arka planda** çalışır; arayüz donmaz. API anahtarları işletim sisteminin anahtar zincirinde (Keychain / Credential Manager / Secret Service) saklanır.
 
 ### 🎨 Tasarım & Arayüz

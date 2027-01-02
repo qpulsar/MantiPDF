@@ -5,6 +5,7 @@ class SecurityManager:
     """Handles secure storage of API keys using system keyring."""
     
     SERVICE_NAME = "MantiPDF_AI_Service"
+    _cache = {}        # keys read in this session: the system asks for access only once
     
     @staticmethod
     def set_api_key(provider, api_key):
@@ -17,6 +18,7 @@ class SecurityManager:
         """
         try:
             keyring.set_password(SecurityManager.SERVICE_NAME, provider, api_key)
+            SecurityManager._cache[provider] = api_key
             return True
         except Exception as e:
             logging.error(f"Error storing API key for {provider}: {e}")
@@ -34,7 +36,12 @@ class SecurityManager:
             str: The API key or None if not found
         """
         try:
-            return keyring.get_password(SecurityManager.SERVICE_NAME, provider)
+            if provider not in SecurityManager._cache:
+                key = keyring.get_password(SecurityManager.SERVICE_NAME, provider)
+                if key is None:
+                    return None
+                SecurityManager._cache[provider] = key
+            return SecurityManager._cache[provider]
         except Exception as e:
             logging.error(f"Error retrieving API key for {provider}: {e}")
             return None
@@ -47,6 +54,7 @@ class SecurityManager:
         Args:
             provider (str): Provider name
         """
+        SecurityManager._cache.pop(provider, None)
         try:
             keyring.delete_password(SecurityManager.SERVICE_NAME, provider)
             return True

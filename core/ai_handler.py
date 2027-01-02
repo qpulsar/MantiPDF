@@ -4,12 +4,15 @@ import logging
 import threading
 
 from core.security_manager import SecurityManager
-from core.pdf_indexer import PDFIndexer
+from core.pdf_indexer import PDFIndexer, keyword_passages
 from core.local_ai_manager import LocalAIManager
 from core.worker import run_in_background
 from PyQt6.QtCore import QObject, pyqtSignal, QSettings
 
 logger = logging.getLogger("ai_handler")
+
+LOCAL_CONTEXT = 4096  # tokens; the limit of the Phi-3 4k model
+LOCAL_ANSWER = 512
 
 class AIHandler(QObject):
     """Central handler for AI requests and provider management."""
@@ -25,59 +28,61 @@ class AIHandler(QObject):
         self.current_provider = self.settings.value("provider", "openai")
         self.indexer = PDFIndexer()
         self.local_manager = LocalAIManager()
-        self.indexed_doc_path = None
+        self.document_key = None      # document the next question is about
+        self._page_texts = []
+        self._indexed_for = None      # (document key, provider) of the vector index
         self._local_llm = None # Cache for local LLM instance
         self._current_local_model_path = None
         self._lock = threading.Lock()  # Serialises provider calls (llama.cpp is not thread-safe)
-        self._indexing_path = None
 
     def set_provider(self, provider):
         """Sets the active AI provider."""
         self.current_provider = provider
         self.settings.setValue("provider", provider)
 
+    def reload_provider(self):
+        """Picks up the provider chosen in the settings dialog."""
+        self.settings.sync()
+        self.current_provider = self.settings.value("provider", "openai")
+
     def get_active_model(self):
         """Returns the configured model for the current provider."""
         return self.settings.value(f"{self.current_provider}_model")
 
-    def prepare_pdf_context(self, page_texts, filepath):
-        """Indexes the PDF in the background.
+    def set_document(self, key, page_texts):
+        """Remembers the text of the open document for the next question.
 
-        ``page_texts`` must be a list of strings already extracted on the GUI
-        thread - PyMuPDF documents must never be used from worker threads.
+        Purely local: no key is read and nothing is sent until a question is
+        asked. ``page_texts`` must already be extracted on the GUI thread.
         """
-        if not filepath or self.indexed_doc_path == filepath or self._indexing_path == filepath:
-            return
-        # Without an embedding provider key there is nothing to do.
-        if not (SecurityManager.has_api_key("openai") or SecurityManager.has_api_key("gemini")):
-            return
-
-        self._indexing_path = filepath
-        self.indexed_doc_path = None
-        self.progress_updated.emit(0, "Belge dizinleniyor...")
-
-        def done(ok):
-            if self._indexing_path != filepath:
-                return  # another document was opened meanwhile
-            self._indexing_path = None
-            if ok:
-                self.indexed_doc_path = filepath
-                self.progress_updated.emit(100, "Dizinleme tamamlandı.")
-            else:
-                self.progress_updated.emit(100, "Dizinleme yapılamadı.")
-
-        def failed(msg):
-            self._indexing_path = None
-            logger.warning(f"Indexing failed: {msg}")
-            self.progress_updated.emit(100, "Dizinleme başarısız.")
-
-        run_in_background(self.indexer.index_texts, list(page_texts), on_result=done, on_error=failed)
+        self.document_key = key
+        self._page_texts = list(page_texts)
 
     def reset_context(self):
-        """Forget the indexed document (e.g. after it was closed or changed)."""
-        self.indexed_doc_path = None
-        self._indexing_path = None
+        """Forget the document (e.g. after it was closed or changed)."""
+        self.document_key = None
+        self._page_texts = []
+        self._indexed_for = None
         self.indexer.clear()
+
+    def _document_context(self, question, key, page_texts):
+        """Passages relevant to the question. Runs on the worker thread.
+
+        The text only ever goes to the provider the user selected; providers
+        without an embedding service (and the local model) use a local search.
+        """
+        provider = self.current_provider
+        if provider in PDFIndexer.EMBEDDING_PROVIDERS:
+            try:
+                if self._indexed_for != (key, provider) or self.indexer.vector_store is None:
+                    self._indexed_for = None
+                    if self.indexer.index_texts(page_texts, provider):
+                        self._indexed_for = (key, provider)
+                if self._indexed_for:
+                    return [d.page_content for d in self.indexer.similarity_search(question)]
+            except Exception as e:
+                logger.warning(f"Semantic search failed, using local search: {e}")
+        return keyword_passages(page_texts, question)
 
     def generate_response_async(self, prompt, system_prompt="Sen yardımcı bir PDF asistanısın.",
                                 use_context=True, on_result=None):
@@ -87,10 +92,12 @@ class AIHandler(QObject):
         (and optionally ``on_result``) on the GUI thread.
         """
         self.progress_updated.emit(10, "AI isteği gönderiliyor...")
+        # Snapshot: another document may be opened before the worker starts
+        document = (self.document_key, self._page_texts) if use_context and self.document_key else None
 
         def work():
             return self.generate_response(prompt, system_prompt=system_prompt,
-                                          use_context=use_context, emit=False)
+                                          use_context=use_context, emit=False, document=document)
 
         def done(result):
             self.progress_updated.emit(100, "Hazır.")
@@ -114,7 +121,7 @@ class AIHandler(QObject):
         run_in_background(fn, *args, on_result=on_result, on_error=failed)
 
     def generate_response(self, prompt, system_prompt="Sen yardımcı bir PDF asistanısın.", stream=False,
-                          use_context=True, emit=True):
+                          use_context=True, emit=True, document=None):
         """
         Blocking entry point for generating AI responses with retry and fallback logic.
         Prefer generate_response_async from GUI code.
@@ -122,28 +129,27 @@ class AIHandler(QObject):
         When ``emit`` is False no signals are emitted; failures raise RuntimeError.
         """
         with self._lock:
-            return self._generate_response_locked(prompt, system_prompt, stream, use_context, emit)
+            return self._generate_response_locked(prompt, system_prompt, stream, use_context, emit, document)
 
-    def _generate_response_locked(self, prompt, system_prompt, stream, use_context, emit):
+    def _generate_response_locked(self, prompt, system_prompt, stream, use_context, emit, document=None):
         # Get list of potential providers
         all_providers = ["openai", "anthropic", "gemini", "kimi", "local"]
         
         # Reorder to start with current preferred provider
         providers_to_try = [self.current_provider] + [p for p in all_providers if p != self.current_provider]
+        if self.current_provider == "local":
+            # Choosing the local model means: nothing leaves this computer
+            providers_to_try = ["local"]
         
         # Add context if requested
-        if use_context and self.indexed_doc_path:
-            try:
-                relevant_docs = self.indexer.similarity_search(prompt)
-            except Exception as e:
-                logger.warning(f"Context search failed: {e}")
-                relevant_docs = []
-            context_text = "\n---\n".join([d.page_content for d in relevant_docs])
-            system_prompt += f"\n\nPDF BAĞLAMI:\n{context_text}\n\nLütfen SADECE yukarıdaki bağlama dayanarak cevap ver. Eğer cevap bağlamda yoksa, bunu belirt."
+        if use_context and document:
+            context_text = "\n---\n".join(self._document_context(prompt, *document))
+            if context_text:
+                system_prompt += f"\n\nPDF BAĞLAMI:\n{context_text}\n\nLütfen SADECE yukarıdaki bağlama dayanarak cevap ver. Eğer cevap bağlamda yoksa, bunu belirt."
 
         last_error = None
         for provider in providers_to_try:
-            api_key = SecurityManager.get_api_key(provider)
+            api_key = SecurityManager.get_api_key(provider) if provider != "local" else None
             if not api_key and provider != "local":
                 continue
                 
@@ -185,6 +191,8 @@ class AIHandler(QObject):
         # If all providers failed
         if last_error is None:
             error_msg = "Yapılandırılmış bir AI sağlayıcısı yok. Lütfen AI Ayarları'ndan bir API anahtarı girin veya yerel model indirin."
+        elif self.current_provider == "local":
+            error_msg = f"Yerel model yanıt veremedi; metin hiçbir yere gönderilmedi. Hata: {last_error}"
         else:
             error_msg = f"Tüm AI sağlayıcıları başarısız oldu. Son hata: {last_error}"
         if emit:
@@ -268,7 +276,7 @@ class AIHandler(QObject):
                 self.progress_updated.emit(20, "Yerel model belleğe yükleniyor (bu biraz zaman alabilir)...")
                 self._local_llm = Llama(
                     model_path=model_path,
-                    n_ctx=2048, # Context window
+                    n_ctx=LOCAL_CONTEXT,
                     n_threads=os.cpu_count(),
                     verbose=False
                 )
@@ -276,17 +284,28 @@ class AIHandler(QObject):
             
             self.progress_updated.emit(60, "Yerel model yanıt üretiyor...")
             
+            # No cloud fallback exists for long texts: shorten them to fit the model
+            def tokens(text):
+                return self._local_llm.tokenize(text.encode("utf-8"), add_bos=False)
+            room = max(0, LOCAL_CONTEXT - LOCAL_ANSWER - 64 - len(tokens(system_prompt)))
+            prompt_tokens = tokens(prompt)
+            shortened = len(prompt_tokens) > room
+            if shortened:
+                prompt = self._local_llm.detokenize(prompt_tokens[:room]).decode("utf-8", "ignore")
+
             # Format prompt for instruct models
             formatted_prompt = f"<|system|>\n{system_prompt}\n<|user|>\n{prompt}\n<|assistant|>\n"
             
             response = self._local_llm(
                 formatted_prompt,
-                max_tokens=512,
+                max_tokens=LOCAL_ANSWER,
                 stop=["<|end|>", "</s>", "<|eot_id|>"],
                 echo=False
             )
             
             result = response["choices"][0]["text"].strip()
+            if result and shortened:
+                result += "\n\n(Metin yerel model için uzun olduğundan yalnızca baş kısmı kullanıldı.)"
             return result
             
         except Exception as e:

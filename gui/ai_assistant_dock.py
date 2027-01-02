@@ -81,6 +81,14 @@ class AIAssistantDock(QWidget):
         self.progress_bar.setFixedHeight(2)
         layout.addWidget(self.progress_bar)
 
+        note = QLabel("Belge metni yalnızca siz bir işlem başlattığınızda yapay zekâ sağlayıcınıza gönderilir. "
+                      "Yanıt alınamazsa anahtarı kayıtlı diğer sağlayıcılar denenir. "
+                      "Yerel model seçiliyse hiçbir şey gönderilmez.",
+                      objectName="muted")
+        note.setWordWrap(True)
+        note.setContentsMargins(14, 6, 14, 8)
+        layout.addWidget(note)
+
         # --- Input ---
         footer = QFrame(objectName="panelFooter")
         row = QHBoxLayout(footer)
@@ -162,6 +170,7 @@ class AIAssistantDock(QWidget):
             self.add_message(text, "user")
             self.chat_input.clear()
             self._busy()
+            self.main_window.prepare_ai_question()
             self.ai_handler.generate_response_async(text)
 
     @pyqtSlot(str)

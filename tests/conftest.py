@@ -52,7 +52,6 @@ def window(qapp, monkeypatch, tmp_path):
     import gui.main_window as mw
     ini = str(tmp_path / "settings.ini")        # never the user's own settings
     monkeypatch.setattr(mw, "QSettings", lambda *a: QSettings(ini, QSettings.Format.IniFormat))
-    monkeypatch.setattr(mw.MainWindow, "_index_for_ai", lambda self: None)
     w = mw.MainWindow(qapp)
     w.show()
     yield w

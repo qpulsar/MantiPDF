@@ -27,6 +27,14 @@ class AISettingsDialog(QDialog):
         info_label.setStyleSheet("color: gray; margin-bottom: 20px;")
         layout.addWidget(info_label)
 
+        self.provider = QComboBox()
+        for name, key in (("OpenAI", "openai"), ("Anthropic", "anthropic"), ("Gemini", "gemini"), ("Kimi", "kimi"),
+                          ("Yerel model (metin bilgisayardan çıkmaz)", "local")):
+            self.provider.addItem(name, key)
+        provider_row = QFormLayout()
+        provider_row.addRow("Kullanılacak yapay zekâ:", self.provider)
+        layout.addLayout(provider_row)
+
         self.tabs = QTabWidget()
         
         # --- OpenAI Tab ---
@@ -165,14 +173,16 @@ class AISettingsDialog(QDialog):
 
     def load_settings(self):
         """Load keys from SecurityManager."""
-        self.openai_key.setText(SecurityManager.get_api_key("openai") or "")
-        self.anthropic_key.setText(SecurityManager.get_api_key("anthropic") or "")
-        self.gemini_key.setText(SecurityManager.get_api_key("gemini") or "")
-        self.kimi_key.setText(SecurityManager.get_api_key("kimi") or "")
+        self._key_fields = {"openai": self.openai_key, "anthropic": self.anthropic_key,
+                            "gemini": self.gemini_key, "kimi": self.kimi_key}
+        self._loaded_keys = {p: SecurityManager.get_api_key(p) or "" for p in self._key_fields}
+        for p, field in self._key_fields.items():
+            field.setText(self._loaded_keys[p])
         
         # Load other non-key settings from QSettings
         from PyQt6.QtCore import QSettings
         settings = QSettings("MantiPDF", "AI")
+        self.provider.setCurrentIndex(max(0, self.provider.findData(settings.value("provider", "openai"))))
         self.openai_model.setCurrentText(settings.value("openai_model", "gpt-5.4"))
         self.anthropic_model.setCurrentText(settings.value("anthropic_model", "claude-sonnet-4.6"))
         self.gemini_model.setCurrentText(settings.value("gemini_model", "gemini-3.1-flash"))
@@ -183,13 +193,20 @@ class AISettingsDialog(QDialog):
     def save_settings(self):
         """Save keys to SecurityManager and other settings to QSettings."""
         success = True
-        success &= SecurityManager.set_api_key("openai", self.openai_key.text().strip())
-        success &= SecurityManager.set_api_key("anthropic", self.anthropic_key.text().strip())
-        success &= SecurityManager.set_api_key("gemini", self.gemini_key.text().strip())
-        success &= SecurityManager.set_api_key("kimi", self.kimi_key.text().strip())
+        # Only changed keys: when the system denied reading, the field is empty
+        # and writing it back would erase the stored key.
+        for p, field in self._key_fields.items():
+            key = field.text().strip()
+            if key == self._loaded_keys[p]:
+                continue
+            if SecurityManager.set_api_key(p, key) if key else SecurityManager.delete_api_key(p):
+                self._loaded_keys[p] = key
+            else:
+                success = False
         
         from PyQt6.QtCore import QSettings
         settings = QSettings("MantiPDF", "AI")
+        settings.setValue("provider", self.provider.currentData())
         settings.setValue("openai_model", self.openai_model.currentText())
         settings.setValue("anthropic_model", self.anthropic_model.currentText())
         settings.setValue("gemini_model", self.gemini_model.currentText())

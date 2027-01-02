@@ -709,17 +709,20 @@ class MainWindow(QMainWindow):
         self.current_page_index = 0
         self.ai_handler.reset_context()
         self.refresh_document_views(0)
-        self._index_for_ai()
         return True
 
-    def _index_for_ai(self):
-        """Starts background AI indexing (text is extracted here, on the GUI thread)."""
-        try:
-            if self.pdf_handler.doc:
-                key = f"{self.pdf_handler.filepath or self.pdf_handler.display_name}#{self.pdf_handler.revision}"
-                self.ai_handler.prepare_pdf_context(self.pdf_handler.get_all_page_texts(), key)
-        except Exception as e:
-            logger.warning(f"AI indexing could not be started: {e}")
+    def prepare_ai_question(self):
+        """Hands the document text to the AI handler; called for a question only.
+
+        Text is extracted here because PyMuPDF belongs to the GUI thread.
+        """
+        h = self.pdf_handler
+        if not h.doc:
+            self.ai_handler.reset_context()
+            return
+        key = f"{h.filepath or h.display_name}#{h.revision}"
+        if self.ai_handler.document_key != key:
+            self.ai_handler.set_document(key, h.get_all_page_texts())
 
     def close_pdf(self):
         """Closes the current document (asking to save changes)."""
@@ -990,8 +993,6 @@ class MainWindow(QMainWindow):
         with BusyCursor():
             ok, errors = self.pdf_handler.merge_documents(paths)
         self.refresh_document_views(self.current_page_index)
-        if ok:
-            self._index_for_ai()
         if errors:
             QMessageBox.warning(self, "Birleştirme",
                                 f"{len(paths)} dosyadan {ok} tanesi eklendi.\n\nEklenemeyenler:\n" + "\n".join(errors[:15]))
@@ -1067,6 +1068,7 @@ class MainWindow(QMainWindow):
         """Shows the AI settings dialog."""
         dialog = AISettingsDialog(self)
         dialog.exec()
+        self.ai_handler.reload_provider()
 
     def ai_summarize_doc(self):
         """Triggers AI document summarization (runs in background)."""
