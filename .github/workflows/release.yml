@@ -114,12 +114,12 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications "$icons"
           cp -a dist/MantiPDF/. AppDir/usr/bin/
           python -c "from PIL import Image; Image.open('resources/splash.png').resize((256, 256)).save('$icons/mantipdf.png')"
-          cp installer/linux/mantipdf.desktop AppDir/usr/share/applications/
-          cp installer/linux/mantipdf.desktop AppDir/
+          cp installer/linux/tr.gen.korkusuz.mantipdf.desktop AppDir/usr/share/applications/
+          cp installer/linux/tr.gen.korkusuz.mantipdf.desktop AppDir/
           cp "$icons/mantipdf.png" AppDir/mantipdf.png
           mkdir -p AppDir/usr/share/metainfo
-          sed "s/@VERSION@/$MANTIPDF_VERSION/; s/@DATE@/$(date -u +%F)/" installer/linux/mantipdf.appdata.xml \
-            > AppDir/usr/share/metainfo/mantipdf.appdata.xml
+          sed "s/@VERSION@/$MANTIPDF_VERSION/; s/@DATE@/$(date -u +%F)/" installer/linux/tr.gen.korkusuz.mantipdf.appdata.xml \
+            > AppDir/usr/share/metainfo/tr.gen.korkusuz.mantipdf.appdata.xml
           ln -s usr/bin/MantiPDF AppDir/AppRun
           curl -fsSL --retry 3 -o appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
