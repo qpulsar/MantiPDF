@@ -60,9 +60,14 @@ Kısaca: **MANTI** 🥟
 
 ## 🚀 Kurulum
 
-Projeyi bilgisayarınıza klonlayın ve gerekli kütüphaneleri yükleyin:
+Son sürümü indirin:
 
-### [MantıPDF-macOS.dmg](https://github.com/KorkusuzGenTr/MantiPDF/releases/latest/download/MantıPDF-macOS.dmg)
+| Sistem | İndir |
+|---|---|
+| 🪟 Windows 10/11 (64 bit) | [MantiPDF-Setup.exe](https://github.com/qpulsar/MantiPDF/releases/latest/download/MantiPDF-Setup.exe) |
+| 🍎 macOS – Apple Silicon (M serisi) | [MantiPDF-macOS-AppleSilicon.dmg](https://github.com/qpulsar/MantiPDF/releases/latest/download/MantiPDF-macOS-AppleSilicon.dmg) |
+| 🍎 macOS – Intel | [MantiPDF-macOS-Intel.dmg](https://github.com/qpulsar/MantiPDF/releases/latest/download/MantiPDF-macOS-Intel.dmg) |
+| 🐧 Linux (x86_64) | [MantiPDF-Linux.AppImage](https://github.com/qpulsar/MantiPDF/releases/latest/download/MantiPDF-Linux.AppImage) |
 
 ---
 
@@ -71,11 +76,10 @@ Projeyi bilgisayarınıza klonlayın ve gerekli kütüphaneleri yükleyin:
 GitHub üzerinden indirilen sürümler dijital olarak imzalanmadığı için işletim sisteminiz güvenlik uyarısı verebilir. Bu uyarıları aşağıdaki adımlarla kolayca geçebilirsiniz:
 
 ###  macOS (Gatekeeper)
-Uygulamayı açmaya çalıştığınızda "tanınmayan geliştirici" uyarısı alırsanız:
-1. Uygulamaya (veya DMG içindeki dosyaya) **sağ tıklayın**.
-2. **Aç (Open)** seçeneğine tıklayın.
-3. Çıkan diyalog kutusunda tekrar **Aç** butonuna basın.
-*Bu işlemden sonra uygulama güvenli olarak işaretlenecek ve bir daha uyarı çıkmayacaktır.*
+Uygulama ilk açılışta engellenirse:
+1. Uyarıyı **Bitti** ile kapatın.
+2. **Sistem Ayarları > Gizlilik ve Güvenlik** bölümünü açıp aşağı kaydırın.
+3. MantiPDF için **Yine de Aç** butonuna basın ve onaylayın.
 
 ### 🪟 Windows (SmartScreen)
 "Windows bilgisayarınızı korudu" uyarısı alırsanız:
@@ -85,11 +89,13 @@ Uygulamayı açmaya çalıştığınızda "tanınmayan geliştirici" uyarısı a
 ### 🐧 Linux (AppImage)
 İndirdiğiniz `.AppImage` dosyasını çalıştırmak için izin vermeniz gerekebilir:
 ```bash
-chmod +x MantıPDF-Linux.AppImage
-./MantıPDF-Linux.AppImage
+chmod +x MantiPDF-Linux.AppImage
+./MantiPDF-Linux.AppImage
 ```
 
 ---
+
+## 🧑‍💻 Kaynak Koddan Çalıştırma
 
 1. **Repoyu Klonlayın:**
    ```bash

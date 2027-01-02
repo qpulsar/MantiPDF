@@ -7,6 +7,9 @@ block_cipher = None
 # Determine the base path
 base_path = os.getcwd()
 
+# Set by the release workflow from the git tag
+version = os.environ.get('MANTIPDF_VERSION', '0.0.0')
+
 a = Analysis(
     ['main.py'],
     pathex=[],
@@ -20,6 +23,9 @@ a = Analysis(
         'PyQt6.QtPrintSupport',
         'fitz',
         'PIL',
+        # Loaded dynamically, invisible to PyInstaller's analysis
+        'langchain_community.vectorstores.faiss',
+        'tiktoken_ext.openai_public',
     ],
     hookspath=[],
     hooksconfig={},
@@ -42,7 +48,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -58,7 +64,7 @@ coll = COLLECT(
     a.zipfiles,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='MantiPDF',
 )
@@ -75,8 +81,8 @@ if sys.platform == 'darwin':
             'CFBundleDisplayName': 'MantiPDF',
             'CFBundleGetInfoString': 'PDF Editor',
             'CFBundleIdentifier': 'tr.gen.korkusuz.mantipdf',
-            'CFBundleVersion': '1.0.0',
-            'CFBundleShortVersionString': '1.0.0',
+            'CFBundleVersion': version,
+            'CFBundleShortVersionString': version,
             'NSHighResolutionCapable': True,
             'NSPrincipalClass': 'NSApplication',
             'NSAppleScriptEnabled': False,

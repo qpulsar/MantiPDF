@@ -1,6 +1,11 @@
 Unicode true
 !include "MUI2.nsh"
 
+; Passed by the release workflow: makensis /DVERSION=1.2.3
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
+
 ; Application info
 Name "MantıPDF"
 OutFile "MantiPDF-Setup.exe"
@@ -33,6 +38,9 @@ RequestExecutionLevel admin
 Section "MantıPDF" SecMain
     SetOutPath $INSTDIR
     
+    ; Remove libraries of a previous version
+    RMDir /r "$INSTDIR\_internal"
+
     ; Copy files from PyInstaller output
     File /r "..\..\dist\MantiPDF\*.*"
     
@@ -48,7 +56,7 @@ Section "MantıPDF" SecMain
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "DisplayIcon" "$INSTDIR\MantiPDF.exe"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "Publisher" "Mehmet Emin Korkusuz"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "DisplayVersion" "1.0.0"
+    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "DisplayVersion" "${VERSION}"
     WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "NoModify" 1
     WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MantiPDF" "NoRepair" 1
     
