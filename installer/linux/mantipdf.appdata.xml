@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tr.gen.korkusuz.mantipdf</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>MantıPDF</name>
+  <summary>View, edit and annotate PDF files</summary>
+  <summary xml:lang="tr">PDF görüntüleme, düzenleme ve not alma</summary>
+  <description>
+    <p>MantıPDF is a desktop application to view, merge, split, reorder and annotate PDF documents.</p>
+    <p xml:lang="tr">MantıPDF; PDF belgelerini görüntüleme, birleştirme, bölme, sıralama ve üzerine not alma uygulamasıdır.</p>
+  </description>
+  <launchable type="desktop-id">mantipdf.desktop</launchable>
+  <url type="homepage">https://github.com/qpulsar/MantiPDF</url>
+  <url type="bugtracker">https://github.com/qpulsar/MantiPDF/issues</url>
+  <developer id="tr.gen.korkusuz">
+    <name>Mehmet Emin Korkusuz</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
